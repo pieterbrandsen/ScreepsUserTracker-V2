@@ -11,6 +11,8 @@ public sealed class RunHistoryManagerTests : IDisposable
     private readonly string _previousObjectsFolder = ConfigSettingsState.ObjectsFolder;
     private readonly bool _previousEnabled = ConfigSettingsState.RunHistoryEnabled;
     private readonly string _previousVersion = ConfigSettingsState.RunVersion;
+    private readonly bool _previousAutoIncrement = ConfigSettingsState.RunVersionAutoIncrement;
+    private readonly string _previousPrefix = ConfigSettingsState.RunVersionPrefix;
 
     public RunHistoryManagerTests()
     {
@@ -18,6 +20,8 @@ public sealed class RunHistoryManagerTests : IDisposable
         ConfigSettingsState.ObjectsFolder = _tempRoot;
         ConfigSettingsState.RunHistoryEnabled = true;
         ConfigSettingsState.RunVersion = "commit-abc123";
+        ConfigSettingsState.RunVersionAutoIncrement = false;
+        ConfigSettingsState.RunVersionPrefix = string.Empty;
         RunHistoryManager.ResetForTesting();
         RunHistoryManager.UtcNowProvider = () => new DateTime(2026, 9, 17, 12, 34, 56, DateTimeKind.Utc);
     }
@@ -37,6 +41,8 @@ public sealed class RunHistoryManagerTests : IDisposable
         Assert.True(reset.DetectedReset);
         Assert.NotEqual(first.Run.RunId, reset.Run.RunId);
         Assert.Equal("commit-abc123", reset.Run.Version);
+        Assert.Equal(1, first.Run.RunNumber);
+        Assert.Equal(2, reset.Run.RunNumber);
     }
 
     [Fact]
@@ -67,12 +73,36 @@ public sealed class RunHistoryManagerTests : IDisposable
         Assert.Equal(200, restored.Run.LastObservedTick);
     }
 
+    [Fact]
+    public void ObserveTick_AutoIncrementsVersionOnResetAndAcrossRestart()
+    {
+        ConfigSettingsState.RunVersionAutoIncrement = true;
+        ConfigSettingsState.RunVersionPrefix = "pandaserverperf";
+
+        var first = RunHistoryManager.ObserveTick("performanceServer", 500);
+        var second = RunHistoryManager.ObserveTick("performanceServer", 5);
+        RunHistoryManager.ResetForTesting();
+        var restored = RunHistoryManager.ObserveTick("performanceServer", 100);
+        var third = RunHistoryManager.ObserveTick("performanceServer", 1);
+
+        Assert.Equal("pandaserverperf-1", first.Run.Version);
+        Assert.Equal(1, first.Run.RunNumber);
+        Assert.Equal("pandaserverperf-2", second.Run.Version);
+        Assert.Equal(2, second.Run.RunNumber);
+        Assert.Equal(second.Run.RunId, restored.Run.RunId);
+        Assert.Equal("pandaserverperf-2", restored.Run.Version);
+        Assert.Equal("pandaserverperf-3", third.Run.Version);
+        Assert.Equal(3, third.Run.RunNumber);
+    }
+
     public void Dispose()
     {
         RunHistoryManager.ResetForTesting();
         ConfigSettingsState.ObjectsFolder = _previousObjectsFolder;
         ConfigSettingsState.RunHistoryEnabled = _previousEnabled;
         ConfigSettingsState.RunVersion = _previousVersion;
+        ConfigSettingsState.RunVersionAutoIncrement = _previousAutoIncrement;
+        ConfigSettingsState.RunVersionPrefix = _previousPrefix;
         Directory.Delete(_tempRoot, true);
     }
 }

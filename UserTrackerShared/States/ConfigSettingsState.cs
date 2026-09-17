@@ -60,6 +60,8 @@ namespace UserTrackerShared.States
         public static bool WriteHistoryProperties { get; set; }
         public static bool RunHistoryEnabled { get; set; }
         public static string RunVersion { get; set; } = string.Empty;
+        public static bool RunVersionAutoIncrement { get; set; }
+        public static string RunVersionPrefix { get; set; } = string.Empty;
         public static string ObjectsFolder { get; set; } = string.Empty;
         public static bool LiveAssertRoomHistory { get; set; }
 
@@ -119,6 +121,8 @@ namespace UserTrackerShared.States
             WriteHistoryProperties = reader.GetRequiredBool("WRITE_HISTORY_PROPERTIES");
             RunHistoryEnabled = reader.GetBool("RUN_HISTORY_ENABLED", false);
             RunVersion = reader.GetString("RUN_VERSION").Trim();
+            RunVersionAutoIncrement = reader.GetBool("RUN_VERSION_AUTO_INCREMENT", false);
+            RunVersionPrefix = reader.GetString("RUN_VERSION_PREFIX").Trim();
             LiveAssertRoomHistory = reader.GetRequiredBool("LIVE_ASSERT_ROOM_HISTORY");
         }
 

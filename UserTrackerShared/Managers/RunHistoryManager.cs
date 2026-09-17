@@ -29,7 +29,7 @@ public static class RunHistoryManager
             var startedNewRun = run == null || detectedReset;
             if (startedNewRun)
             {
-                run = Create(shard, tick);
+                run = Create(shard, tick, run);
             }
             else
             {
@@ -59,14 +59,26 @@ public static class RunHistoryManager
         }
     }
 
-    private static RunHistoryInfo Create(string shard, long tick)
+    private static RunHistoryInfo Create(string shard, long tick, RunHistoryInfo? previousRun)
     {
         var now = DateTime.SpecifyKind(UtcNowProvider(), DateTimeKind.Utc);
         var suffix = Guid.NewGuid().ToString("N")[..8];
+        var runNumber = checked((previousRun?.RunNumber ?? 0) + 1);
+        var version = ConfigSettingsState.RunVersion;
+        if (ConfigSettingsState.RunVersionAutoIncrement)
+        {
+            var prefix = ConfigSettingsState.RunVersionPrefix;
+            if (string.IsNullOrWhiteSpace(prefix)) prefix = ConfigSettingsState.RunVersion;
+            if (string.IsNullOrWhiteSpace(prefix)) prefix = ConfigSettingsState.ServerName;
+            if (string.IsNullOrWhiteSpace(prefix)) prefix = "run";
+            version = $"{prefix}-{runNumber}";
+        }
+
         return new RunHistoryInfo
         {
             RunId = $"run-{now:yyyyMMddTHHmmssfffZ}-{suffix}",
-            Version = ConfigSettingsState.RunVersion,
+            Version = version,
+            RunNumber = runNumber,
             Shard = shard,
             StartedAtUtc = now,
             InitialObservedTick = tick,
@@ -117,6 +129,7 @@ public static class RunHistoryManager
     {
         RunId = run.RunId,
         Version = run.Version,
+        RunNumber = run.RunNumber,
         Shard = run.Shard,
         StartedAtUtc = run.StartedAtUtc,
         InitialObservedTick = run.InitialObservedTick,

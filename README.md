@@ -9,10 +9,14 @@ Run history is opt-in. Add these settings to the tracker's `App*.config` when tr
 ```xml
 <add key="RUN_HISTORY_ENABLED" value="true" />
 <add key="RUN_VERSION" value="my-bot-version-or-commit" />
+<add key="RUN_VERSION_AUTO_INCREMENT" value="false" />
+<add key="RUN_VERSION_PREFIX" value="my-bot" />
 <add key="WRITE_HISTORY_FILES" value="true" />
 ```
 
-`RUN_HISTORY_ENABLED` defaults to `false`, so regular trackers do not get run metadata or new QuestDB columns. `RUN_VERSION` is an optional human-readable label; the tracker always generates a unique `run_id`. A backwards-moving server tick automatically starts a new run and resets that shard's synchronization cursor, allowing tick zero and later ticks to be collected again.
+`RUN_HISTORY_ENABLED` defaults to `false`, so regular trackers do not get run metadata or new QuestDB columns. `RUN_VERSION` is an optional static human-readable label; the tracker always generates a unique `run_id`. A backwards-moving server tick automatically starts a new run and resets that shard's synchronization cursor, allowing tick zero and later ticks to be collected again.
+
+Set `RUN_VERSION_AUTO_INCREMENT=true` to replace the static version with `<prefix>-<number>`, incrementing only when a new run is created. The counter is persisted across tracker restarts. `RUN_VERSION_PREFIX` is used first, then `RUN_VERSION`, then `SERVER_NAME`, and finally `run` as fallbacks. For example, prefix `pandaserverperf` produces `pandaserverperf-1`, `pandaserverperf-2`, and so on.
 
 When `WRITE_HISTORY_FILES` is enabled, raw room history is retained under `OBJECTS_FOLDER/Runs/<run_id>/History/<base_tick>/<room>.json`. Each run also has a `run.json` manifest containing its ID, version, timestamps, shard, and observed tick range. The small state file in `OBJECTS_FOLDER/Runs/.state` lets a tracker restart continue the same run when the server tick has not reset.
 
