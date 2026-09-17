@@ -15,7 +15,7 @@ public class RoomHistoryCooldownTests
     }
 
     [Fact]
-    public void SkipsARoomThatHasNoHistory_UntilItsBackoffExpires()
+    public void SkipsARoomThatAnsweredNothing_UntilItsBackoffExpires()
     {
         var cooldown = new RoomHistoryCooldown();
 
@@ -23,11 +23,8 @@ public class RoomHistoryCooldownTests
         cooldown.Record("W7N3", 1000, 200);
         cooldown.EndCycle(anySuccess: true);
 
-        Assert.False(cooldown.ShouldFetch("W40N40", 1100));
         Assert.False(cooldown.ShouldFetch("W40N40", 1000 + RoomHistoryCooldown.FirstBackoffTicks - 1));
-        // Re-probed once the backoff is up: a room gains history the moment somebody claims it.
         Assert.True(cooldown.ShouldFetch("W40N40", 1000 + RoomHistoryCooldown.FirstBackoffTicks));
-        // A room that answered is never skipped.
         Assert.True(cooldown.ShouldFetch("W7N3", 1100));
     }
 
@@ -42,19 +39,27 @@ public class RoomHistoryCooldownTests
 
         cooldown.Record("W40N40", RoomHistoryCooldown.FirstBackoffTicks, 500);
         cooldown.EndCycle(anySuccess: true);
-        // Second miss waits twice as long as the first.
         Assert.False(cooldown.ShouldFetch("W40N40", RoomHistoryCooldown.FirstBackoffTicks * 2));
         Assert.True(cooldown.ShouldFetch("W40N40", RoomHistoryCooldown.FirstBackoffTicks * 3));
+    }
 
+    [Fact]
+    public void NeverSleepsARoomForLongerThanTheCeiling()
+    {
+        // The property that keeps this safe: a room that starts producing history - a new remote,
+        // an invader, a claim - is picked up within ten windows however long it was quiet before.
+        var cooldown = new RoomHistoryCooldown();
+
+        long tick = 0;
         for (var i = 0; i < 40; i++)
         {
-            cooldown.Record("W40N40", 100_000, 500);
+            cooldown.Record("W40N40", tick, 500);
             cooldown.EndCycle(anySuccess: true);
+            tick += RoomHistoryCooldown.MaxBackoffTicks;
         }
 
-        // However many times it misses, it is asked again within the ceiling rather than dropped.
-        Assert.False(cooldown.ShouldFetch("W40N40", 100_000 + RoomHistoryCooldown.MaxBackoffTicks - 1));
-        Assert.True(cooldown.ShouldFetch("W40N40", 100_000 + RoomHistoryCooldown.MaxBackoffTicks));
+        Assert.False(cooldown.ShouldFetch("W40N40", tick - 1));
+        Assert.True(cooldown.ShouldFetch("W40N40", tick));
     }
 
     [Fact]
@@ -73,11 +78,31 @@ public class RoomHistoryCooldownTests
     }
 
     [Fact]
+    public void AnIntermittentRoomIsBackToTheShortestStepAfterOneAnswer()
+    {
+        // Rooms are live per window, not permanently: 275 rooms produced history over a recent span
+        // while only about 50 had a file in any given window. One answer must undo the streak, or a
+        // room busy every few windows would decay into being polled rarely.
+        var cooldown = new RoomHistoryCooldown();
+
+        for (var i = 0; i < 5; i++)
+        {
+            cooldown.Record("W20N20", i * RoomHistoryCooldown.MaxBackoffTicks, 500);
+            cooldown.EndCycle(anySuccess: true);
+        }
+
+        cooldown.Record("W20N20", 50_000, 200);
+        cooldown.Record("W20N20", 50_100, 500);
+        cooldown.EndCycle(anySuccess: true);
+
+        Assert.True(cooldown.ShouldFetch("W20N20", 50_100 + RoomHistoryCooldown.FirstBackoffTicks));
+    }
+
+    [Fact]
     public void ACycleWhereNothingSucceededPutsNoRoomToSleep()
     {
-        // A server that is down, restarting or unreachable makes every room miss at once. That says
-        // nothing about any individual room, and believing it would sleep the whole map on one
-        // outage - the exact failure this class exists to prevent, inverted.
+        // A server that is down or restarting misses every room at once. That says nothing about
+        // any individual room, and believing it would sleep the whole map on one outage.
         var cooldown = new RoomHistoryCooldown();
 
         cooldown.Record("W7N3", 5000, 500);
@@ -97,7 +122,6 @@ public class RoomHistoryCooldownTests
         cooldown.Record("W40N40", 5000, 500);
         cooldown.EndCycle(anySuccess: false);
 
-        // The next cycle reaches the server and W40N40 answers: nothing from the outage lingers.
         cooldown.Record("W40N40", 5100, 200);
         cooldown.EndCycle(anySuccess: true);
 
