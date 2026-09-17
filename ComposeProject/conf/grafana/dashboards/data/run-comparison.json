@@ -143,19 +143,19 @@
       {
         "allowCustomValue": true,
         "current": {
-          "text": "performance",
-          "value": "performance"
+          "text": "pandaserverperf",
+          "value": "pandaserverperf"
         },
         "label": "Server prefix",
         "name": "Server",
         "options": [
           {
             "selected": true,
-            "text": "performance",
-            "value": "performance"
+            "text": "pandaserverperf",
+            "value": "pandaserverperf"
           }
         ],
-        "query": "performance",
+        "query": "pandaserverperf",
         "type": "custom"
       },
       {
@@ -262,13 +262,13 @@
           "type": "questdb-questdb-datasource",
           "uid": "P2596F1C8E12435D2"
         },
-        "definition": "SELECT DISTINCT run_id FROM ${Server}_${UsedDataType}_history WHERE run_id != '' ORDER BY run_id DESC",
+        "definition": "SELECT DISTINCT run_id FROM ${Server}_${UsedDataType}_history WHERE run_id IS NOT NULL AND run_id != '' ORDER BY run_id DESC",
         "includeAll": true,
         "label": "Runs",
         "multi": true,
         "name": "Runs",
         "options": [],
-        "query": "SELECT DISTINCT run_id FROM ${Server}_${UsedDataType}_history WHERE run_id != '' ORDER BY run_id DESC",
+        "query": "SELECT DISTINCT run_id FROM ${Server}_${UsedDataType}_history WHERE run_id IS NOT NULL AND run_id != '' ORDER BY run_id DESC",
         "refresh": 1,
         "sort": 3,
         "type": "query"
