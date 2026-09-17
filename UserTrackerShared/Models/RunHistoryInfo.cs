@@ -10,9 +10,6 @@ public sealed class RunHistoryInfo
     [JsonProperty("version")]
     public string Version { get; set; } = string.Empty;
 
-    [JsonProperty("runNumber")]
-    public long RunNumber { get; set; }
-
     [JsonProperty("shard")]
     public string Shard { get; set; } = string.Empty;
 

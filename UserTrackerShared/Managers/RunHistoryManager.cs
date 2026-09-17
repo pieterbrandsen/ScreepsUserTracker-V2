@@ -35,7 +35,7 @@ public static class RunHistoryManager
             var startedNewRun = run == null || detectedReset;
             if (startedNewRun)
             {
-                run = Create(shard, tick, run);
+                run = Create(shard, tick);
             }
             else
             {
@@ -65,36 +65,48 @@ public static class RunHistoryManager
         }
     }
 
-    private static RunHistoryInfo Create(string shard, long tick, RunHistoryInfo? previousRun)
+    private static RunHistoryInfo Create(string shard, long tick)
     {
         var now = DateTime.SpecifyKind(UtcNowProvider(), DateTimeKind.Utc);
         var suffix = Guid.NewGuid().ToString("N")[..8];
-        // Seeded from what is already on disk rather than from the in-memory predecessor alone:
-        // if the state file is lost or corrupt, previousRun is null and the count would restart at
-        // 1, giving two different runs the same version. The id stays unique either way, but the
-        // version is what a comparison dashboard labels a series with.
-        var highestKnown = Math.Max(previousRun?.RunNumber ?? 0, HighestRunNumberOnDisk());
-        var runNumber = checked(highestKnown + 1);
-        var version = ConfigSettingsState.RunVersion;
-        if (ConfigSettingsState.RunVersionAutoIncrement)
-        {
-            var prefix = ConfigSettingsState.RunVersionPrefix;
-            if (string.IsNullOrWhiteSpace(prefix)) prefix = ConfigSettingsState.RunVersion;
-            if (string.IsNullOrWhiteSpace(prefix)) prefix = ConfigSettingsState.ServerName;
-            if (string.IsNullOrWhiteSpace(prefix)) prefix = "run";
-            version = $"{prefix}-{runNumber}";
-        }
 
         return new RunHistoryInfo
         {
             RunId = BuildRunId(now, suffix),
-            Version = version,
-            RunNumber = runNumber,
+            Version = ResolveVersion(),
             Shard = shard,
             StartedAtUtc = now,
             InitialObservedTick = tick,
             LastObservedTick = tick
         };
+    }
+
+    /// <summary>
+    /// Which bot produced this run - the one question the id cannot answer, since two runs of the
+    /// same build share a version and one build spans many runs. Read from a file when one is
+    /// configured, so a benchmark can name the build it is about to run without the tracker being
+    /// rebuilt for it.
+    /// </summary>
+    private static string ResolveVersion()
+    {
+        var path = ConfigSettingsState.RunVersionFile;
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    var fromFile = File.ReadAllText(path).Trim();
+                    if (fromFile.Length > 0) return fromFile;
+                }
+            }
+            catch
+            {
+                // An unreadable file must not stop a run starting; the configured value stands in.
+            }
+        }
+
+        return ConfigSettingsState.RunVersion;
     }
 
     /// <summary>
@@ -152,41 +164,6 @@ public static class RunHistoryManager
         File.WriteAllText(statePath, json);
         File.WriteAllText(Path.Combine(runDirectory, "run.json"), json);
     }
-
-    /// <summary>
-    /// The highest run number any run directory records, so a lost state file cannot make the
-    /// numbering repeat itself. Returns 0 when nothing is readable - the caller then starts at 1,
-    /// which is the old behaviour and the best available.
-    /// </summary>
-    private static long HighestRunNumberOnDisk()
-    {
-        try
-        {
-            var runsDirectory = GetRunsDirectory();
-            if (!Directory.Exists(runsDirectory)) return 0;
-
-            long highest = 0;
-            foreach (var manifest in Directory.EnumerateFiles(runsDirectory, "run.json", SearchOption.AllDirectories))
-            {
-                try
-                {
-                    var stored = JsonConvert.DeserializeObject<RunHistoryInfo>(File.ReadAllText(manifest));
-                    if (stored != null && stored.RunNumber > highest) highest = stored.RunNumber;
-                }
-                catch
-                {
-                    // One unreadable manifest must not stop the scan; the rest still bound the number.
-                }
-            }
-
-            return highest;
-        }
-        catch
-        {
-            return 0;
-        }
-    }
-
     private static string GetRunsDirectory() => Path.Combine(ConfigSettingsState.ObjectsFolder, "Runs");
 
     private static string GetStatePath(string shard) =>
@@ -202,7 +179,6 @@ public static class RunHistoryManager
     {
         RunId = run.RunId,
         Version = run.Version,
-        RunNumber = run.RunNumber,
         Shard = run.Shard,
         StartedAtUtc = run.StartedAtUtc,
         InitialObservedTick = run.InitialObservedTick,

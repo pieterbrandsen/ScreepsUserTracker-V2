@@ -82,8 +82,13 @@ namespace UserTrackerShared.States
         public static bool WriteHistoryProperties { get; set; }
         public static bool RunHistoryEnabled { get; set; }
         public static string RunVersion { get; set; } = string.Empty;
-        public static bool RunVersionAutoIncrement { get; set; }
-        public static string RunVersionPrefix { get; set; } = string.Empty;
+
+        /// <summary>
+        /// A file holding the version for the next run - the bot build hash, typically written by
+        /// the benchmark runner just before it starts. Read when a run begins; RUN_VERSION is used
+        /// when it is unset, missing or empty.
+        /// </summary>
+        public static string RunVersionFile { get; set; } = string.Empty;
         public static string ObjectsFolder { get; set; } = string.Empty;
         public static bool LiveAssertRoomHistory { get; set; }
 
@@ -149,8 +154,7 @@ namespace UserTrackerShared.States
             WriteHistoryProperties = reader.GetRequiredBool("WRITE_HISTORY_PROPERTIES");
             RunHistoryEnabled = reader.GetBool("RUN_HISTORY_ENABLED", false);
             RunVersion = reader.GetString("RUN_VERSION").Trim();
-            RunVersionAutoIncrement = reader.GetBool("RUN_VERSION_AUTO_INCREMENT", false);
-            RunVersionPrefix = reader.GetString("RUN_VERSION_PREFIX").Trim();
+            RunVersionFile = reader.GetString("RUN_VERSION_FILE").Trim();
             LiveAssertRoomHistory = reader.GetRequiredBool("LIVE_ASSERT_ROOM_HISTORY");
         }
 
