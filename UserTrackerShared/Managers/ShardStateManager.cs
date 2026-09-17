@@ -90,8 +90,6 @@ namespace UserTrackerShared.Managers
         private long? LastSyncTime { get; set; }
         public long Time { get; set; }
         public List<string> Rooms { get; set; } = [];
-
-        private readonly RoomHistoryCooldown _cooldown = new();
         public bool IsSyncing = false;
         private readonly ConcurrentDictionary<long, ConcurrentDictionary<string, ScreepsRoomHistoryDto>> dataByWindow = new();
 
@@ -147,31 +145,23 @@ namespace UserTrackerShared.Managers
 
                     // ScreepsAPI bounds active HTTP requests. Do not hold another slot
                     // across retry delays: missing rooms would block subsequent rooms.
-                    // Rooms with no history file answer 500 to every request, and most rooms never
-                    // have one. Asking them anyway spends the cycle on rooms that cannot reply.
                     foreach (var room in Rooms)
                     {
-                        if (!_cooldown.ShouldFetch(room, i)) continue;
                         tasks.Add(Task.Run(async () =>
                         {
                             try
                             {
                                 var statusResult = await RoomDataHelper.GetAndHandleRoomData(Name, room, i, dataByWindow);
                                 resultCodes.AddOrUpdate(statusResult, 1, (key, value) => value + 1);
-                                _cooldown.Record(room, i, statusResult);
                             }
                             catch (Exception ex)
                             {
                                 _shardLogger.Error(ex, "Error processing room {Room} for tick {Tick}", room, i);
                                 resultCodes.AddOrUpdate(500, 1, (key, value) => value + 1); // Error code
-                                _cooldown.Record(room, i, 500);
                             }
                         }));
                     }
                     await Task.WhenAll(tasks);
-                    // Only believe this cycle-s misses if the server answered somebody: an outage
-                    // misses every room at once and says nothing about any of them.
-                    _cooldown.EndCycle(resultCodes.TryGetValue(200, out var successes) && successes > 0);
 
                     var fileEnd = i + ConfigSettingsState.TicksInFile;
                     foreach (var windowStart in dataByWindow.Keys.OrderBy(tick => tick))
