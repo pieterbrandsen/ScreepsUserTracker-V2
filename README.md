@@ -2,6 +2,22 @@
 
 ScreepsUserTracker is a tool designed to track and analyze user activity in the game Screeps. It collects data from various sources, processes it, and provides insights into player behavior, performance, and trends over time.
 
+## Performance run history
+
+Run history is opt-in. Add these settings to the tracker's `App*.config` when tracking a server that resets its game tick between performance runs:
+
+```xml
+<add key="RUN_HISTORY_ENABLED" value="true" />
+<add key="RUN_VERSION" value="my-bot-version-or-commit" />
+<add key="WRITE_HISTORY_FILES" value="true" />
+```
+
+`RUN_HISTORY_ENABLED` defaults to `false`, so regular trackers do not get run metadata or new QuestDB columns. `RUN_VERSION` is an optional human-readable label; the tracker always generates a unique `run_id`. A backwards-moving server tick automatically starts a new run and resets that shard's synchronization cursor, allowing tick zero and later ticks to be collected again.
+
+When `WRITE_HISTORY_FILES` is enabled, raw room history is retained under `OBJECTS_FOLDER/Runs/<run_id>/History/<base_tick>/<room>.json`. Each run also has a `run.json` manifest containing its ID, version, timestamps, shard, and observed tick range. The small state file in `OBJECTS_FOLDER/Runs/.state` lets a tracker restart continue the same run when the server tick has not reset.
+
+QuestDB history and tracker-performance rows receive `run_id`, `run_version`, and tick data only while run history is enabled. Grafana's **Performance Run Comparison** dashboard can select multiple runs and plots them against the numeric game tick rather than wall-clock time. Existing rows collected before this option was enabled have no run ID and are not shown in that dashboard.
+
 ## History windows
 
 `TICKS_IN_FILE` must match the number of ticks in each history file produced by the server. It controls the history request step and sync boundary. `TICKS_IN_OBJECT` controls the number of ticks averaged into each room, user, and global row.

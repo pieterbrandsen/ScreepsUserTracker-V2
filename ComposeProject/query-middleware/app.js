@@ -50,6 +50,7 @@ const globalDataTypeFilter = "AND shard IN ({{shards}})";
 const userDataTypeFilter = "AND shard IN ({{shards}}) AND user IN ({{users}})";
 const roomDataTypeFilter = "AND shard IN ({{shards}}) AND user IN ({{users}}) AND room IN ({{rooms}})";
 const MAX_INDIVIDUAL_SERIES = 100;
+const identifierPattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export const baseQuery = {
   query: `SELECT timestamp as time, max(tick) AS tick, {{data}}, {{metric}}
@@ -70,6 +71,27 @@ ALIGN TO CALENDAR`,
     'fromTime',
     'toTime',
     'sampleInterval'
+  ],
+};
+
+export const runComparisonQuery = {
+  query: `SELECT tick, run_id, run_version, {{metric}}, avg({{data}}) AS value
+FROM {{datasource}}_{{usedDataType}}_history
+WHERE run_id IN ({{runs}})
+  AND tick >= {{fromTick}} AND tick <= {{toTick}}
+{{usedDataTypeFilter}}
+GROUP BY tick, run_id, run_version, {{metric}}
+ORDER BY tick`,
+  params: [
+    'datasource',
+    'data',
+    'usedDataType',
+    'runs',
+    'shards',
+    'users',
+    'rooms',
+    'fromTick',
+    'toTick'
   ],
 };
 
@@ -114,6 +136,12 @@ function parseLooseBody(bodyText) {
     normalized = normalized.replace(
       /"rooms"\s*:\s*\{([^{}]*)\}/gs,
       (_, inner) => `"rooms": [${quoteListItems(inner)}]`
+    );
+
+    // "runs": {run-a,run-b} -> "runs": ["run-a","run-b"]
+    normalized = normalized.replace(
+      /"runs"\s*:\s*\{([^{}]*)\}/gs,
+      (_, inner) => `"runs": [${quoteListItems(inner)}]`
     );
 
     normalized = normalized.replace(/,(\s*[\]}])/g, '$1');
@@ -271,6 +299,63 @@ export function substituteParameters(query, params) {
   return substituted;
 }
 
+function requireIdentifier(value, name) {
+  if (!identifierPattern.test(String(value))) {
+    throw new Error(`Invalid ${name}`);
+  }
+  return value;
+}
+
+function getComparisonRequiredParams(params) {
+  const required = [...runComparisonQuery.params];
+  if (params.usedDataType === 'global') {
+    return required.filter(param => !['users', 'rooms'].includes(param));
+  }
+  if (params.usedDataType === 'user') {
+    return required.filter(param => param !== 'rooms');
+  }
+  return required;
+}
+
+export function buildRunComparisonQuery(params) {
+  requireIdentifier(params.datasource, 'datasource');
+  requireIdentifier(params.data, 'data field');
+  if (!['global', 'user', 'room'].includes(params.usedDataType)) {
+    throw new Error('Invalid usedDataType');
+  }
+
+  const fromTick = Number.parseInt(params.fromTick, 10);
+  const toTick = Number.parseInt(params.toTick, 10);
+  if (!Number.isSafeInteger(fromTick) || !Number.isSafeInteger(toTick) || fromTick < 0 || toTick < fromTick) {
+    throw new Error('Invalid tick range');
+  }
+
+  const comparisonParams = {
+    ...params,
+    fromTick,
+    toTick,
+    metric: getMetric({ ...params, aggregateSeries: false }),
+  };
+  let query = runComparisonQuery.query;
+  if (params.usedDataType === 'global') {
+    query = query.replaceAll('{{usedDataTypeFilter}}', globalDataTypeFilter);
+  } else if (params.usedDataType === 'user') {
+    query = query.replaceAll('{{usedDataTypeFilter}}', userDataTypeFilter);
+  } else {
+    query = query.replaceAll('{{usedDataTypeFilter}}', roomDataTypeFilter);
+  }
+
+  for (const [key, rawValue] of Object.entries(comparisonParams)) {
+    const placeholder = `{{${key}}}`;
+    let value = rawValue;
+    if (['runs', 'shards', 'users', 'rooms'].includes(key)) {
+      value = formatArrayParam(rawValue);
+    }
+    query = query.replaceAll(placeholder, String(value));
+  }
+  return query;
+}
+
 export function transformData(params, dataArray) {
   const dataNames = params.dataNames.split(',').map(v => v.trim());
   const dataList = [];
@@ -298,6 +383,39 @@ export function transformData(params, dataArray) {
   return dataList;
 }
 
+export function transformRunComparisonData(dataArray) {
+  const rowsByTick = new Map();
+  for (const entry of dataArray) {
+    const tick = Number(entry[0]);
+    const runId = String(entry[1] || 'unknown-run');
+    const version = String(entry[2] || '');
+    const metric = entry.slice(3, -1).filter(value => value !== null && value !== '').join(' ');
+    const value = entry.at(-1);
+    const series = [version, runId, metric].filter(Boolean).join(' · ');
+    const row = rowsByTick.get(tick) || { tick };
+    row[series] = value;
+    rowsByTick.set(tick, row);
+  }
+  return [...rowsByTick.values()].sort((left, right) => left.tick - right.tick);
+}
+
+async function executeQuery(finalQuery) {
+  if (finalQuery.trim().length > 8000) {
+    const pgResult = await pgPool.query(finalQuery.trim());
+    return pgResult.rows.map(row => Object.values(row));
+  }
+
+  const questResponse = await axios.get(`${QUESTDB_URL}/exec`, {
+    params: { query: finalQuery.trim(), count: true },
+    timeout: 600000,
+    maxContentLength: Infinity,
+    maxBodyLength: Infinity,
+    httpAgent,
+    httpsAgent
+  });
+  return questResponse.data?.dataset || questResponse.data || [];
+}
+
 app.get('/api/query', (req, res) => {
   res.json({
     ...baseQuery,
@@ -307,6 +425,43 @@ app.get('/api/query', (req, res) => {
       teamB: ['user3']
     }
   });
+});
+
+app.get('/api/run-comparison', (req, res) => {
+  res.json(runComparisonQuery);
+});
+
+app.post('/api/run-comparison', async (req, res) => {
+  req.setTimeout(900000);
+  res.setTimeout(900000);
+  const params = parseLooseBody(req.body);
+  let finalQuery = '';
+
+  try {
+    const requiredParams = getComparisonRequiredParams(params);
+    const missingParams = requiredParams.filter(param => params[param] === undefined || params[param] === '');
+    if (missingParams.length > 0) {
+      return res.status(400).json({ error: 'Missing required parameters', missing: missingParams, required: requiredParams });
+    }
+
+    finalQuery = buildRunComparisonQuery(params);
+    const dataArray = await executeQuery(finalQuery);
+    return res.json({
+      executedQuery: finalQuery.trim(),
+      parameters: params,
+      data: transformRunComparisonData(dataArray)
+    });
+  } catch (error) {
+    console.error('Run comparison query error:', error.message);
+    if (error.response) {
+      return res.status(error.response.status).json({
+        error: 'QuestDB error',
+        message: error.response.data?.error || error.message,
+        executedQuery: finalQuery.trim()
+      });
+    }
+    return res.status(500).json({ error: 'Internal server error', message: error.message, executedQuery: finalQuery.trim() });
+  }
 });
 
 app.post('/api/execute', async (req, res) => {

@@ -23,7 +23,8 @@ namespace UserTrackerShared.Helpers
         }
 
         public static async Task<int> GetAndHandleRoomData(string shard, string name, long tick,
-            ConcurrentDictionary<long, ConcurrentDictionary<string, ScreepsRoomHistoryDto>> dataByWindow)
+            ConcurrentDictionary<long, ConcurrentDictionary<string, ScreepsRoomHistoryDto>> dataByWindow,
+            string runId = "")
         {
             try
             {
@@ -68,7 +69,7 @@ namespace UserTrackerShared.Helpers
                     }
                 }
 
-                if (ConfigSettingsState.WriteHistoryProperties) FileWriterManager.GenerateHistoryFile(roomData);
+                if (ConfigSettingsState.WriteHistoryFiles) FileWriterManager.GenerateHistoryFile(roomData, runId);
                 return 200;
             }
             catch (Exception e)

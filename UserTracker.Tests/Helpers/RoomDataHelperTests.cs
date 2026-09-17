@@ -16,6 +16,7 @@ public class RoomDataHelperTests : IDisposable
         ConfigSettingsState.TicksInFile = 2;
         ConfigSettingsState.TicksInObject = 2;
         ConfigSettingsState.WriteHistoryProperties = false;
+        ConfigSettingsState.WriteHistoryFiles = false;
     }
 
     public void Dispose()

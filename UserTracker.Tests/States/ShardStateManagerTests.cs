@@ -14,6 +14,9 @@ public class ShardStateManagerTests : IDisposable
     private readonly int previousWindow = ConfigSettingsState.TicksInObject;
     private readonly int previousPull = ConfigSettingsState.PullBackwardsTickAmount;
     private readonly bool previousWriteProperties = ConfigSettingsState.WriteHistoryProperties;
+    private readonly bool previousWriteFiles = ConfigSettingsState.WriteHistoryFiles;
+    private readonly bool previousRunHistory = ConfigSettingsState.RunHistoryEnabled;
+    private readonly string previousObjectsFolder = ConfigSettingsState.ObjectsFolder;
     private readonly string userId = Guid.NewGuid().ToString();
     private readonly ConcurrentBag<(string Room, long Tick)> requests = new();
     private readonly List<(string Room, long Tick, ScreepsRoomHistoryDto Data)> roomRows = [];
@@ -23,6 +26,8 @@ public class ShardStateManagerTests : IDisposable
     public ShardStateManagerTests()
     {
         ConfigSettingsState.WriteHistoryProperties = false;
+        ConfigSettingsState.WriteHistoryFiles = false;
+        ConfigSettingsState.RunHistoryEnabled = false;
         GameState.Users[userId] = new ScreepsUser { Id = userId, Username = "window-test" };
         RoomDataHelper.SetHistoryFetcher((_, room, tick) =>
         {
@@ -39,6 +44,10 @@ public class ShardStateManagerTests : IDisposable
         ConfigSettingsState.TicksInObject = previousWindow;
         ConfigSettingsState.PullBackwardsTickAmount = previousPull;
         ConfigSettingsState.WriteHistoryProperties = previousWriteProperties;
+        ConfigSettingsState.WriteHistoryFiles = previousWriteFiles;
+        ConfigSettingsState.RunHistoryEnabled = previousRunHistory;
+        ConfigSettingsState.ObjectsFolder = previousObjectsFolder;
+        RunHistoryManager.ResetForTesting();
     }
 
     private ShardStateManager CreateShard(int file, int window)
@@ -49,19 +58,19 @@ public class ShardStateManagerTests : IDisposable
         return new ShardStateManager("window-test")
         {
             Rooms = ["W0N0", "W1N0"],
-            RoomHistoryWriter = (_, room, tick, timestamp, data) =>
+            RoomHistoryWriter = (_, room, tick, timestamp, data, _) =>
             {
                 Assert.Equal(data.TimeStamp, timestamp);
                 roomRows.Add((room, tick, data));
                 return Task.CompletedTask;
             },
-            UserHistoryWriter = (_, username, tick, timestamp, data) =>
+            UserHistoryWriter = (_, username, tick, timestamp, data, _) =>
             {
                 Assert.Equal("window-test", username);
                 Assert.Equal(data.TimeStamp, timestamp);
                 userRows.Add((tick, data));
             },
-            GlobalHistoryWriter = (_, tick, timestamp, data) => globalRows.Add((tick, data))
+            GlobalHistoryWriter = (_, tick, timestamp, data, _) => globalRows.Add((tick, data))
         };
     }
 
@@ -176,6 +185,44 @@ public class ShardStateManagerTests : IDisposable
         var shard = CreateShard(file, file);
         shard.Time = time;
         Assert.Equal(expected, shard.GetSyncTime());
+    }
+
+    [Fact]
+    public async Task TickReset_StartsNewRunAndIngestsTicksAgain()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "UserTrackerTests", Guid.NewGuid().ToString());
+        Directory.CreateDirectory(tempRoot);
+        ConfigSettingsState.ObjectsFolder = tempRoot;
+        ConfigSettingsState.RunHistoryEnabled = true;
+        ConfigSettingsState.RunVersion = "v-test";
+        RunHistoryManager.ResetForTesting();
+
+        var runRows = new List<(long Tick, string RunId)>();
+        var shard = CreateShard(100, 100);
+        shard.Rooms = ["W0N0"];
+        shard.RoomHistoryWriter = (_, _, tick, _, _, runId) =>
+        {
+            runRows.Add((tick, runId));
+            return Task.CompletedTask;
+        };
+        shard.UserHistoryWriter = (_, _, _, _, _, _) => { };
+        shard.GlobalHistoryWriter = (_, _, _, _, _) => { };
+
+        shard.ObserveServerTime(700);
+        await shard.StartSync();
+        var firstRunId = Assert.Single(runRows).RunId;
+
+        Assert.True(shard.ObserveServerTime(50));
+        shard.ObserveServerTime(700);
+        await shard.StartSync();
+
+        Assert.Equal(2, runRows.Count);
+        Assert.Equal(100, runRows[0].Tick);
+        Assert.Equal(100, runRows[1].Tick);
+        Assert.NotEqual(firstRunId, runRows[1].RunId);
+        Assert.All(runRows, row => Assert.False(string.IsNullOrWhiteSpace(row.RunId)));
+
+        Directory.Delete(tempRoot, true);
     }
 
     private static void AssertAverages(ScreepsRoomHistoryDto data, int rooms)

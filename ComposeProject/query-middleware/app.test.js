@@ -3,8 +3,10 @@ import test from 'node:test';
 import {
   applyTeamParams,
   baseQuery,
+  buildRunComparisonQuery,
   substituteParameters,
   transformData,
+  transformRunComparisonData,
 } from './app.js';
 
 function createParams(overrides = {}) {
@@ -74,4 +76,55 @@ test('maps sampled rows to Grafana data points', () => {
     Total: 42.5,
     metric: 'shard0 user1',
   }]);
+});
+
+test('builds a run comparison query with tick and run filters', () => {
+  const query = buildRunComparisonQuery({
+    datasource: 'performance',
+    data: 'controllerlevel',
+    usedDataType: 'user',
+    runs: ['run-a', 'run-b'],
+    shards: ['performanceServer'],
+    users: ['bot'],
+    fromTick: 0,
+    toTick: 50000,
+  });
+
+  assert.match(query, /FROM performance_user_history/);
+  assert.match(query, /run_id IN \('run-a','run-b'\)/);
+  assert.match(query, /tick >= 0 AND tick <= 50000/);
+  assert.match(query, /shard IN \('performanceServer'\) AND user IN \('bot'\)/);
+  assert.match(query, /GROUP BY tick, run_id, run_version, shard, user/);
+});
+
+test('rejects unsafe table and field identifiers in run comparisons', () => {
+  assert.throws(() => buildRunComparisonQuery({
+    datasource: 'performance; drop table x',
+    data: 'controllerlevel',
+    usedDataType: 'global',
+    runs: ['run-a'],
+    shards: ['performanceServer'],
+    fromTick: 0,
+    toTick: 100,
+  }), /Invalid datasource/);
+});
+
+test('pivots comparison rows into one numeric series per run', () => {
+  const data = transformRunComparisonData([
+    [100, 'run-a', 'v1', 'performanceServer', 3],
+    [100, 'run-b', 'v2', 'performanceServer', 4],
+    [200, 'run-a', 'v1', 'performanceServer', 5],
+  ]);
+
+  assert.deepEqual(data, [
+    {
+      tick: 100,
+      'v1 · run-a · performanceServer': 3,
+      'v2 · run-b · performanceServer': 4,
+    },
+    {
+      tick: 200,
+      'v1 · run-a · performanceServer': 5,
+    },
+  ]);
 });

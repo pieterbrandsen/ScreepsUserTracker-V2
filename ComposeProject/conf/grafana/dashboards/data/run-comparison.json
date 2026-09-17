@@ -1,0 +1,366 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "PD579E7FC1F358F95"
+      },
+      "description": "Compares the selected runs on the same numeric Screeps tick axis. The optional run version and automatic run ID identify each series.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "fillOpacity": 0,
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "lineStyle": {
+              "dash": []
+            },
+            "lineWidth": 2,
+            "pointShape": "circle",
+            "pointSize": {
+              "fixed": 3
+            },
+            "pointStrokeWidth": 1,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "show": "lines"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green"
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 18,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "dims": {
+          "exclude": [],
+          "x": "tick"
+        },
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "series": [],
+        "seriesMapping": "auto",
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "12.0.1+security-01",
+      "targets": [
+        {
+          "columns": [],
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "PD579E7FC1F358F95"
+          },
+          "filters": [],
+          "format": "table",
+          "global_query_id": "",
+          "parser": "backend",
+          "refId": "A",
+          "root_selector": "data",
+          "source": "url",
+          "type": "json",
+          "url": "http://query-middleware:9001/api/run-comparison",
+          "url_options": {
+            "body_content_type": "text/plain",
+            "body_type": "raw",
+            "data": "{\n  \"datasource\": \"${Server}\",\n  \"data\": \"${Metric}\",\n  \"usedDataType\": \"${UsedDataType}\",\n  \"runs\": ${Runs},\n  \"shards\": ${Shards},\n  \"users\": ${Users},\n  \"rooms\": ${Rooms},\n  \"fromTick\": \"${FromTick}\",\n  \"toTick\": \"${ToTick}\"\n}",
+            "method": "POST"
+          }
+        }
+      ],
+      "title": "$Metric by game tick",
+      "type": "xychart"
+    }
+  ],
+  "preload": false,
+  "refresh": "",
+  "schemaVersion": 41,
+  "tags": [
+    "screeps",
+    "performance",
+    "run-comparison"
+  ],
+  "templating": {
+    "list": [
+      {
+        "allowCustomValue": true,
+        "current": {
+          "text": "performance",
+          "value": "performance"
+        },
+        "label": "Server prefix",
+        "name": "Server",
+        "options": [
+          {
+            "selected": true,
+            "text": "performance",
+            "value": "performance"
+          }
+        ],
+        "query": "performance",
+        "type": "custom"
+      },
+      {
+        "allowCustomValue": false,
+        "current": {
+          "text": "global",
+          "value": "global"
+        },
+        "label": "Data type",
+        "name": "UsedDataType",
+        "options": [
+          {
+            "selected": true,
+            "text": "global",
+            "value": "global"
+          },
+          {
+            "selected": false,
+            "text": "user",
+            "value": "user"
+          },
+          {
+            "selected": false,
+            "text": "room",
+            "value": "room"
+          }
+        ],
+        "query": "global,user,room",
+        "type": "custom"
+      },
+      {
+        "allowCustomValue": false,
+        "current": {
+          "text": "All",
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "questdb-questdb-datasource",
+          "uid": "P2596F1C8E12435D2"
+        },
+        "definition": "SELECT DISTINCT shard FROM ${Server}_global_history",
+        "includeAll": true,
+        "multi": true,
+        "name": "Shards",
+        "options": [],
+        "query": "SELECT DISTINCT shard FROM ${Server}_global_history",
+        "refresh": 1,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allowCustomValue": false,
+        "current": {
+          "text": "All",
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "questdb-questdb-datasource",
+          "uid": "P2596F1C8E12435D2"
+        },
+        "definition": "SELECT DISTINCT user FROM ${Server}_user_history WHERE shard IN ($Shards)",
+        "includeAll": true,
+        "multi": true,
+        "name": "Users",
+        "options": [],
+        "query": "SELECT DISTINCT user FROM ${Server}_user_history WHERE shard IN ($Shards)",
+        "refresh": 1,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allowCustomValue": false,
+        "current": {
+          "text": "All",
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "questdb-questdb-datasource",
+          "uid": "P2596F1C8E12435D2"
+        },
+        "definition": "SELECT DISTINCT room FROM ${Server}_room_history WHERE shard IN ($Shards) AND user IN ($Users)",
+        "includeAll": true,
+        "multi": true,
+        "name": "Rooms",
+        "options": [],
+        "query": "SELECT DISTINCT room FROM ${Server}_room_history WHERE shard IN ($Shards) AND user IN ($Users)",
+        "refresh": 1,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allowCustomValue": false,
+        "current": {
+          "text": [],
+          "value": []
+        },
+        "datasource": {
+          "type": "questdb-questdb-datasource",
+          "uid": "P2596F1C8E12435D2"
+        },
+        "definition": "SELECT DISTINCT run_id FROM ${Server}_${UsedDataType}_history WHERE run_id != '' ORDER BY run_id DESC",
+        "includeAll": true,
+        "label": "Runs",
+        "multi": true,
+        "name": "Runs",
+        "options": [],
+        "query": "SELECT DISTINCT run_id FROM ${Server}_${UsedDataType}_history WHERE run_id != '' ORDER BY run_id DESC",
+        "refresh": 1,
+        "sort": 3,
+        "type": "query"
+      },
+      {
+        "allowCustomValue": true,
+        "current": {
+          "text": "controllerlevel",
+          "value": "controllerlevel"
+        },
+        "label": "Metric column",
+        "name": "Metric",
+        "options": [
+          {
+            "selected": true,
+            "text": "controllerlevel",
+            "value": "controllerlevel"
+          },
+          {
+            "selected": false,
+            "text": "controllerprogress",
+            "value": "controllerprogress"
+          },
+          {
+            "selected": false,
+            "text": "controllerpointspertick",
+            "value": "controllerpointspertick"
+          },
+          {
+            "selected": false,
+            "text": "structurecount",
+            "value": "structurecount"
+          },
+          {
+            "selected": false,
+            "text": "creepcount",
+            "value": "creepcount"
+          },
+          {
+            "selected": false,
+            "text": "storetotal",
+            "value": "storetotal"
+          }
+        ],
+        "query": "controllerlevel,controllerprogress,controllerpointspertick,structurecount,creepcount,storetotal",
+        "type": "custom"
+      },
+      {
+        "allowCustomValue": true,
+        "current": {
+          "text": "0",
+          "value": "0"
+        },
+        "label": "From tick",
+        "name": "FromTick",
+        "options": [
+          {
+            "selected": true,
+            "text": "0",
+            "value": "0"
+          }
+        ],
+        "query": "0",
+        "type": "custom"
+      },
+      {
+        "allowCustomValue": true,
+        "current": {
+          "text": "50000",
+          "value": "50000"
+        },
+        "label": "To tick",
+        "name": "ToTick",
+        "options": [
+          {
+            "selected": true,
+            "text": "50000",
+            "value": "50000"
+          }
+        ],
+        "query": "50000",
+        "type": "custom"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Performance Run Comparison",
+  "uid": "screeps-performance-run-comparison",
+  "version": 1
+}

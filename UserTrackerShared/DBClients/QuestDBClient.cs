@@ -5,6 +5,7 @@ using QuestDB.Senders;
 using System.Text;
 using System.Threading.Channels;
 using UserTrackerShared.Helpers;
+using UserTrackerShared.Managers;
 using UserTrackerShared.Models;
 using UserTrackerShared.Models.Db;
 using UserTrackerShared.Models.ScreepsAPI;
@@ -121,11 +122,17 @@ namespace UserTrackerShared.DBClients
                             var firstPoint = row.FirstOrDefault();
                             if (firstPoint == null) continue;
 
-                            sender.Table(firstPoint.Database)
+                            var command = sender.Table(firstPoint.Database)
                                 .Symbol("shard", firstPoint.Shard)
                                 .Symbol("room", firstPoint.Room)
-                                .Symbol("user", firstPoint.Username)
-                                .Column("tick", firstPoint.Tick);
+                                .Symbol("user", firstPoint.Username);
+                            if (!string.IsNullOrWhiteSpace(firstPoint.RunId))
+                            {
+                                command = command
+                                    .Symbol("run_id", firstPoint.RunId)
+                                    .Symbol("run_version", firstPoint.RunVersion);
+                            }
+                            command.Column("tick", firstPoint.Tick);
 
                             foreach (var point in row)
                             {
@@ -333,16 +340,16 @@ namespace UserTrackerShared.DBClients
             }
         }
 
-        public static void UploadRoomHistoryData(string database, string shard, string room, long tick, long timestamp, string username, object obj)
-            => UploadHistoryData(database, shard, room, tick, timestamp, username, obj);
+        public static void UploadRoomHistoryData(string database, string shard, string room, long tick, long timestamp, string username, object obj, string runId = "", string runVersion = "")
+            => UploadHistoryData(database, shard, room, tick, timestamp, username, obj, runId, runVersion);
 
-        public static void UploadUserHistoryData(string database, string shard, long tick, long timestamp, string username, object obj)
-            => UploadHistoryData(database, shard, "", tick, timestamp, username, obj);
+        public static void UploadUserHistoryData(string database, string shard, long tick, long timestamp, string username, object obj, string runId = "", string runVersion = "")
+            => UploadHistoryData(database, shard, "", tick, timestamp, username, obj, runId, runVersion);
 
-        public static void UploadGlobalHistoryData(string database, string shard, long tick, long timestamp, object obj)
-            => UploadHistoryData(database, shard, "", tick, timestamp, "", obj);
+        public static void UploadGlobalHistoryData(string database, string shard, long tick, long timestamp, object obj, string runId = "", string runVersion = "")
+            => UploadHistoryData(database, shard, "", tick, timestamp, "", obj, runId, runVersion);
 
-        private static void UploadHistoryData(string database, string shard, string room, long tick, long timestamp, string username, object obj)
+        private static void UploadHistoryData(string database, string shard, string room, long tick, long timestamp, string username, object obj, string runId, string runVersion)
         {
             try
             {
@@ -353,7 +360,7 @@ namespace UserTrackerShared.DBClients
                 foreach (var kvp in flattenedData.Where(kvp => kvp.Value is long or int or double or decimal))
                 {
                     row.Add(new QuestHistoryPointDataParameter(database, shard, room, tick, timestamp,
-                        username, kvp.Key.ToLowerInvariant(), Convert.ToDouble(kvp.Value)));
+                        username, kvp.Key.ToLowerInvariant(), Convert.ToDouble(kvp.Value), runId, runVersion));
                 }
                 AddHistoryRow(row);
             }
@@ -403,7 +410,15 @@ namespace UserTrackerShared.DBClients
                 var sender = await GetSenderInstanceAsync();
 
                 var command = sender.Table(database)
-                        .Symbol("shard", performanceClassDto.Shard)
+                        .Symbol("shard", performanceClassDto.Shard);
+                if (!string.IsNullOrWhiteSpace(performanceClassDto.RunId))
+                {
+                    command = command
+                        .Symbol("run_id", performanceClassDto.RunId)
+                        .Symbol("run_version", performanceClassDto.RunVersion);
+                    command = command.Column("tick", performanceClassDto.Tick);
+                }
+                command = command
                         .Column("ticksBehind", performanceClassDto.TicksBehind)
                         .Column("timeTakenMs", performanceClassDto.TimeTakenMs)
                         .Column("totalRooms", performanceClassDto.TotalRooms);
@@ -1133,7 +1148,7 @@ namespace UserTrackerShared.DBClients
             return questDBHistoryDTO;
         }
 
-        public static async Task WriteScreepsRoomHistory(string shard, string room, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory)
+        public static async Task WriteScreepsRoomHistory(string shard, string room, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory, string runId = "")
         {
             try
             {
@@ -1157,7 +1172,8 @@ namespace UserTrackerShared.DBClients
                 var questDBHistoryDTO = GetQuestDBDto(screepsRoomHistory);
 
                 _logger.Information("Uploading room history data for {Shard}/{Room} at tick {Tick} (user: {Username}/{UserId})", shard, room, tick, username, userId);
-                QuestDBClientWriter.UploadRoomHistoryData(database, shard, room, tick, timestamp, username, questDBHistoryDTO);
+                var runVersion = RunHistoryManager.GetCurrent(shard).Version;
+                QuestDBClientWriter.UploadRoomHistoryData(database, shard, room, tick, timestamp, username, questDBHistoryDTO, runId, runVersion);
             }
             catch (Exception e)
             {
@@ -1166,7 +1182,7 @@ namespace UserTrackerShared.DBClients
             }
         }
 
-        public static void WriteScreepsUserHistory(string shard, string username, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory)
+        public static void WriteScreepsUserHistory(string shard, string username, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory, string runId = "")
         {
             try
             {
@@ -1174,7 +1190,8 @@ namespace UserTrackerShared.DBClients
                 var questDBHistoryDTO = GetQuestDBDto(screepsRoomHistory);
 
                 _logger.Information("Uploading user history data for {Shard} at tick {Tick} (user: {Username})", shard, tick, username);
-                QuestDBClientWriter.UploadUserHistoryData(database, shard, tick, timestamp, username, questDBHistoryDTO);
+                var runVersion = RunHistoryManager.GetCurrent(shard).Version;
+                QuestDBClientWriter.UploadUserHistoryData(database, shard, tick, timestamp, username, questDBHistoryDTO, runId, runVersion);
             }
             catch (Exception e)
             {
@@ -1183,7 +1200,7 @@ namespace UserTrackerShared.DBClients
             }
         }
 
-        public static void WriteScreepsGlobalHistory(string shard, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory)
+        public static void WriteScreepsGlobalHistory(string shard, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory, string runId = "")
         {
             try
             {
@@ -1191,7 +1208,8 @@ namespace UserTrackerShared.DBClients
                 var questDBHistoryDTO = GetQuestDBDto(screepsRoomHistory);
 
                 _logger.Information("Uploading user history data for {Shard} at tick {Tick}", shard, tick);
-                QuestDBClientWriter.UploadGlobalHistoryData(database, shard, tick, timestamp, questDBHistoryDTO);
+                var runVersion = RunHistoryManager.GetCurrent(shard).Version;
+                QuestDBClientWriter.UploadGlobalHistoryData(database, shard, tick, timestamp, questDBHistoryDTO, runId, runVersion);
             }
             catch (Exception e)
             {

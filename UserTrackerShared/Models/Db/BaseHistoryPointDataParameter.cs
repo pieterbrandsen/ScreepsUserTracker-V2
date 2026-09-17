@@ -7,17 +7,21 @@
         public long Tick { get; set; }
         public long Timestamp { get; set; }
         public string Username { get; set; }
+        public string RunId { get; set; }
+        public string RunVersion { get; set; }
         public string Measurement { get; set; }
         public string Field { get; set; }
         public double? Value { get; set; }
 
-        public BaseHistoryPointDataParameter(string shard, string room, long tick, long timestamp, string username, string measurement, string field, double? value)
+        public BaseHistoryPointDataParameter(string shard, string room, long tick, long timestamp, string username, string measurement, string field, double? value, string runId = "", string runVersion = "")
         {
             Shard = shard;
             Room = room;
             Tick = tick;
             Timestamp = timestamp;
             Username = username;
+            RunId = runId;
+            RunVersion = runVersion;
             Measurement = measurement;
             Field = field;
             Value = value;

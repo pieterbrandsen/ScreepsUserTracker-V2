@@ -2,6 +2,7 @@
 using Newtonsoft.Json.Linq;
 using System.Collections.Concurrent;
 using System.Timers;
+using UserTrackerShared.Managers;
 using UserTrackerShared.States;
 using UserTrackerShared.Utilities;
 using Timer = System.Timers.Timer;
@@ -35,24 +36,36 @@ namespace UserTrackerShared.Helpers
             backgroundFlushTimer.Enabled = true;
         }
 
-        public static void GenerateHistoryFile(JObject roomData)
+        public static void GenerateHistoryFile(JObject roomData, string runId = "")
         {
             EnsureInitialized();
 
             var room = "";
             roomData.TryGetValue("room", out JToken? jTokenRoom);
-            if (jTokenRoom != null) room = jTokenRoom.Value<string>();
+            if (jTokenRoom != null) room = jTokenRoom.Value<string>() ?? string.Empty;
 
             long baseTick = 0;
             roomData.TryGetValue("base", out JToken? jTokenBase);
             if (jTokenBase != null) baseTick = jTokenBase.Value<long>();
 
-            string filePath = Path.Combine(HistoryDirectoryPath, $"{baseTick}/{room}.json");
+            var key = GetHistoryKey(baseTick, room, runId);
+            string filePath = Path.Combine(ConfigSettingsState.ObjectsFolder, $"{key}.json");
             if (File.Exists(filePath)) return;
-            HistoryCache.AddOrUpdate($"{baseTick}/{room}", _ => roomData, (_, existing) =>
+            HistoryCache.AddOrUpdate(key, _ => roomData, (_, existing) =>
             {
                 return existing;
             });
+        }
+
+        private static string GetHistoryKey(long baseTick, string room, string runId)
+        {
+            var safeRoom = RunHistoryManager.Sanitize(room);
+            if (ConfigSettingsState.RunHistoryEnabled && !string.IsNullOrWhiteSpace(runId))
+            {
+                return Path.Combine("Runs", RunHistoryManager.Sanitize(runId), "History", baseTick.ToString(), safeRoom);
+            }
+
+            return Path.Combine("History", baseTick.ToString(), safeRoom);
         }
 
         private static async Task WriteHistoryFile(string key, SemaphoreSlim semaphore)
@@ -62,15 +75,12 @@ namespace UserTrackerShared.Helpers
                 if (HistoryCache.TryRemove(key, out JObject? obj))
                 {
                     if (obj == null) return;
-                    var charArr = new char[] { '/', '\\' };
-                    string[] parts = key.Split(charArr, StringSplitOptions.RemoveEmptyEntries);
-
-                    string tickDir = Path.Combine(HistoryDirectoryPath, parts[0]);
+                    string filePath = Path.Combine(ConfigSettingsState.ObjectsFolder, $"{key}.json");
+                    string tickDir = Path.GetDirectoryName(filePath)!;
                     if (!Directory.Exists(tickDir))
                     {
                         Directory.CreateDirectory(tickDir);
                     }
-                    string filePath = Path.Combine(HistoryDirectoryPath, $"{key}.json");
 
                     var json = JsonConvert.SerializeObject(obj, Formatting.Indented);
 

@@ -11,6 +11,9 @@ namespace UserTrackerShared.Models
     public class PerformanceClassDto
     {
         public required string Shard { get; set; }
+        public string RunId { get; set; } = string.Empty;
+        public string RunVersion { get; set; } = string.Empty;
+        public long Tick { get; set; }
         public long TicksBehind { get; set; }
         public long TimeTakenMs { get; set; }
         public int TotalRooms { get; set; }

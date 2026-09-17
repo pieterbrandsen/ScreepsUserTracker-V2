@@ -14,6 +14,8 @@ namespace UserTrackerShared.Managers
         private readonly Serilog.ILogger _shardLogger = Logger.GetLogger(LogCategory.Shard);
         private readonly Serilog.ILogger _performanceLogger = Logger.GetLogger(LogCategory.PullPerformance);
         private Timer? _setTimeTimer;
+        private int _syncGeneration;
+        private bool _syncRequested;
 
         public ShardStateManager(string Name)
         {
@@ -91,11 +93,11 @@ namespace UserTrackerShared.Managers
         public long Time { get; set; }
         public List<string> Rooms { get; set; } = [];
         public bool IsSyncing = false;
-        private readonly ConcurrentDictionary<long, ConcurrentDictionary<string, ScreepsRoomHistoryDto>> dataByWindow = new();
+        private ConcurrentDictionary<long, ConcurrentDictionary<string, ScreepsRoomHistoryDto>> dataByWindow = new();
 
-        internal Func<string, string, long, long, ScreepsRoomHistoryDto, Task> RoomHistoryWriter { get; set; } = DBClient.WriteScreepsRoomHistory;
-        internal Action<string, string, long, long, ScreepsRoomHistoryDto> UserHistoryWriter { get; set; } = DBClient.WriteScreepsUserHistory;
-        internal Action<string, long, long, ScreepsRoomHistoryDto> GlobalHistoryWriter { get; set; } = DBClient.WriteScreepsGlobalHistory;
+        internal Func<string, string, long, long, ScreepsRoomHistoryDto, string, Task> RoomHistoryWriter { get; set; } = DBClient.WriteScreepsRoomHistory;
+        internal Action<string, string, long, long, ScreepsRoomHistoryDto, string> UserHistoryWriter { get; set; } = DBClient.WriteScreepsUserHistory;
+        internal Action<string, long, long, ScreepsRoomHistoryDto, string> GlobalHistoryWriter { get; set; } = DBClient.WriteScreepsGlobalHistory;
 
 
         public async Task StartUpdate()
@@ -103,9 +105,41 @@ namespace UserTrackerShared.Managers
             var timeResponse = await ScreepsAPI.GetTimeOfShard(Name);
             if (timeResponse != null && Time != timeResponse.Time)
             {
-                Time = timeResponse.Time;
+                ObserveServerTime(timeResponse.Time);
                 _ = StartSync();
             }
+        }
+
+        internal bool ObserveServerTime(long observedTime)
+        {
+            var clockMovedBackwards = Time > 0 && observedTime < Time;
+            var observation = RunHistoryManager.ObserveTick(Name, observedTime);
+            var resetDetected = clockMovedBackwards || observation.DetectedReset;
+
+            Time = observedTime;
+            if (!resetDetected) return false;
+
+            Interlocked.Increment(ref _syncGeneration);
+            LastSyncTime = null;
+            dataByWindow = new();
+            _syncRequested = IsSyncing;
+            if (ConfigSettingsState.RunHistoryEnabled)
+            {
+                _shardLogger.Warning(
+                    "Detected tick reset for shard {Shard}; starting run {RunId} ({RunVersion}) at observed tick {Tick}",
+                    Name,
+                    observation.Run.RunId,
+                    observation.Run.Version,
+                    observedTime);
+            }
+            else
+            {
+                _shardLogger.Warning(
+                    "Detected tick reset for shard {Shard}; resetting the history synchronization cursor at observed tick {Tick}",
+                    Name,
+                    observedTime);
+            }
+            return true;
         }
 
         internal long GetSyncTime()
@@ -116,8 +150,15 @@ namespace UserTrackerShared.Managers
 
         internal async Task StartSync()
         {
-            if (IsSyncing) return;
+            if (IsSyncing)
+            {
+                _syncRequested = true;
+                return;
+            }
             ConfigSettingsState.ValidateTickWindows();
+            var generation = Volatile.Read(ref _syncGeneration);
+            var run = RunHistoryManager.GetCurrent(Name);
+            var windowData = dataByWindow;
             var syncTime = GetSyncTime();
             if (LastSyncTime == null)
             {
@@ -151,7 +192,7 @@ namespace UserTrackerShared.Managers
                         {
                             try
                             {
-                                var statusResult = await RoomDataHelper.GetAndHandleRoomData(Name, room, i, dataByWindow);
+                                var statusResult = await RoomDataHelper.GetAndHandleRoomData(Name, room, i, windowData, run.RunId);
                                 resultCodes.AddOrUpdate(statusResult, 1, (key, value) => value + 1);
                             }
                             catch (Exception ex)
@@ -164,10 +205,10 @@ namespace UserTrackerShared.Managers
                     await Task.WhenAll(tasks);
 
                     var fileEnd = i + ConfigSettingsState.TicksInFile;
-                    foreach (var windowStart in dataByWindow.Keys.OrderBy(tick => tick))
+                    foreach (var windowStart in windowData.Keys.OrderBy(tick => tick))
                     {
                         if (windowStart + ConfigSettingsState.TicksInObject > fileEnd) break;
-                        if (!dataByWindow.TryRemove(windowStart, out var dataByRoom)) continue;
+                        if (!windowData.TryRemove(windowStart, out var dataByRoom)) continue;
                         var globalData = new ScreepsRoomHistoryDto();
                         var dataByUser = new Dictionary<string, ScreepsRoomHistoryDto>();
 
@@ -177,7 +218,7 @@ namespace UserTrackerShared.Managers
                             try
                             {
                                 var roomData = kvp.Value;
-                                await RoomHistoryWriter(Name, kvp.Key, windowStart, roomData.TimeStamp, roomData);
+                                await RoomHistoryWriter(Name, kvp.Key, windowStart, roomData.TimeStamp, roomData, run.RunId);
 
                                 if (!string.IsNullOrEmpty(roomData.UserId) && GameState.Users.TryGetValue(roomData.UserId, out ScreepsUser? user))
                                 {
@@ -200,7 +241,7 @@ namespace UserTrackerShared.Managers
                         {
                             try
                             {
-                                UserHistoryWriter(Name, userKvp.Key, windowStart, userKvp.Value.TimeStamp, userKvp.Value);
+                                UserHistoryWriter(Name, userKvp.Key, windowStart, userKvp.Value.TimeStamp, userKvp.Value, run.RunId);
                                 globalData.Combine(userKvp.Value);
                             }
                             catch (Exception ex)
@@ -211,9 +252,10 @@ namespace UserTrackerShared.Managers
 
                         if (dataByUser.Count > 0)
                         {
-                            GlobalHistoryWriter(Name, windowStart, globalData.TimeStamp, globalData);
+                            GlobalHistoryWriter(Name, windowStart, globalData.TimeStamp, globalData, run.RunId);
                         }
                     }
+                    if (generation != Volatile.Read(ref _syncGeneration)) return;
                     LastSyncTime = fileEnd;
 
                     mainStopwatch.Stop();
@@ -223,6 +265,9 @@ namespace UserTrackerShared.Managers
                     DBClient.WritePerformanceData(new PerformanceClassDto
                     {
                         Shard = Name,
+                        RunId = run.RunId,
+                        RunVersion = run.Version,
+                        Tick = i,
                         TicksBehind = ticksBehind,
                         TimeTakenMs = totalMilliseconds,
                         TotalRooms = Rooms.Count,
@@ -240,7 +285,7 @@ namespace UserTrackerShared.Managers
                         // Accepted
                     }
                 }
-                LastSyncTime = syncTime;
+                if (generation == Volatile.Read(ref _syncGeneration)) LastSyncTime = syncTime;
             }
             catch (Exception ex)
             {
@@ -249,6 +294,11 @@ namespace UserTrackerShared.Managers
             finally
             {
                 IsSyncing = false;
+                if (_syncRequested)
+                {
+                    _syncRequested = false;
+                    _ = StartSync();
+                }
             }
         }
     }
