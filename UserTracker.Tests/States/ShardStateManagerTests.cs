@@ -22,6 +22,7 @@ public class ShardStateManagerTests : IDisposable
     private readonly List<(string Room, long Tick, ScreepsRoomHistoryDto Data)> roomRows = [];
     private readonly List<(long Tick, ScreepsRoomHistoryDto Data)> userRows = [];
     private readonly List<(long Tick, ScreepsRoomHistoryDto Data)> globalRows = [];
+    private readonly List<(string Room, long Tick, long Timestamp, long FileTimestamp)> roomStamps = [];
 
     public ShardStateManagerTests()
     {
@@ -60,14 +61,16 @@ public class ShardStateManagerTests : IDisposable
             Rooms = ["W0N0", "W1N0"],
             RoomHistoryWriter = (_, room, tick, timestamp, data, _) =>
             {
-                Assert.Equal(data.TimeStamp, timestamp);
+                // Windows inside a file are spread back from its timestamp; only the last keeps it.
+                Assert.InRange(timestamp, data.TimeStamp - 60_000, data.TimeStamp);
+                roomStamps.Add((room, tick, timestamp, data.TimeStamp));
                 roomRows.Add((room, tick, data));
                 return Task.CompletedTask;
             },
             UserHistoryWriter = (_, username, tick, timestamp, data, _) =>
             {
                 Assert.Equal("window-test", username);
-                Assert.Equal(data.TimeStamp, timestamp);
+                Assert.InRange(timestamp, data.TimeStamp - 60_000, data.TimeStamp);
                 userRows.Add((tick, data));
             },
             GlobalHistoryWriter = (_, tick, timestamp, data, _) => globalRows.Add((tick, data))
@@ -232,6 +235,37 @@ public class ShardStateManagerTests : IDisposable
         Assert.Equal(rooms, data.Creeps.OwnedCreeps.Count);
         Assert.Equal(rooms, data.Creeps.OwnedCreeps.ActionLog.Harvest.Count);
         Assert.Equal(3m * rooms, data.GroundResources["energy"]);
+    }
+
+    [Fact]
+    public async Task Sync_GivesEachWindowInAFileItsOwnTimestamp()
+    {
+        // Ten windows used to inherit the single timestamp their file carried, so anything keyed
+        // on time saw one of them and silently dropped nine. The spacing is measured from the gap
+        // to the previous file rather than assumed: this fake history advances 200ms per tick, so
+        // a 100-tick file spans 20s and each of its ten windows 2s.
+        var shard = CreateShard(100, 10);
+
+        shard.Time = 600;
+        await shard.StartSync();
+        shard.Time = 700;
+        await shard.StartSync();
+
+        var windows = roomStamps
+            .Where(s => s.Room == "W0N0" && s.Tick >= 100 && s.Tick < 200)
+            .OrderBy(s => s.Tick)
+            .ToList();
+
+        Assert.Equal(10, windows.Count);
+        Assert.Equal(10, windows.Select(w => w.Timestamp).Distinct().Count());
+        for (var i = 1; i < windows.Count; i++)
+        {
+            Assert.Equal(2000, windows[i].Timestamp - windows[i - 1].Timestamp);
+        }
+
+        // The last window still ends where the file says it ended, which is what leaves the
+        // 100/100 profile untouched.
+        Assert.Equal(windows[^1].FileTimestamp, windows[^1].Timestamp);
     }
 
     private JObject History(long tick)

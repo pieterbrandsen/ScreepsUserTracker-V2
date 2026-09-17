@@ -92,6 +92,12 @@ namespace UserTrackerShared.Managers
         private long? LastSyncTime { get; set; }
         public long Time { get; set; }
         public List<string> Rooms { get; set; } = [];
+
+        // Timestamps of the immediately preceding file, so each window inside the current one can
+        // be placed in time instead of stacked on the file's single instant. Only one file is kept:
+        // if the previous file is missing, the gap says nothing about how long these ticks took.
+        private readonly Dictionary<string, long> _previousFileTimestamps = [];
+        private long _previousFileTick = long.MinValue;
         public bool IsSyncing = false;
         private ConcurrentDictionary<long, ConcurrentDictionary<string, ScreepsRoomHistoryDto>> dataByWindow = new();
 
@@ -205,6 +211,10 @@ namespace UserTrackerShared.Managers
                     await Task.WhenAll(tasks);
 
                     var fileEnd = i + ConfigSettingsState.TicksInFile;
+                    var windowCount = Math.Max(1, ConfigSettingsState.TicksInFile / Math.Max(1, ConfigSettingsState.TicksInObject));
+                    var hasPreviousFile = _previousFileTick == i - ConfigSettingsState.TicksInFile;
+                    var thisFileTimestamps = new Dictionary<string, long>();
+                    long PreviousFor(string key) => hasPreviousFile && _previousFileTimestamps.TryGetValue(key, out var previous) ? previous : 0;
                     foreach (var windowStart in windowData.Keys.OrderBy(tick => tick))
                     {
                         if (windowStart + ConfigSettingsState.TicksInObject > fileEnd) break;
@@ -212,13 +222,16 @@ namespace UserTrackerShared.Managers
                         var globalData = new ScreepsRoomHistoryDto();
                         var dataByUser = new Dictionary<string, ScreepsRoomHistoryDto>();
 
+                        var windowIndex = (int)((windowStart - i) / Math.Max(1, ConfigSettingsState.TicksInObject));
                         var roomDataSnapshot = dataByRoom.ToArray();
                         foreach (var kvp in roomDataSnapshot)
                         {
                             try
                             {
                                 var roomData = kvp.Value;
-                                await RoomHistoryWriter(Name, kvp.Key, windowStart, roomData.TimeStamp, roomData, run.RunId);
+                                var roomStamp = SubFileTimestamps.ForWindow(roomData.TimeStamp, PreviousFor("room:" + kvp.Key), windowIndex, windowCount);
+                                thisFileTimestamps["room:" + kvp.Key] = roomData.TimeStamp;
+                                await RoomHistoryWriter(Name, kvp.Key, windowStart, roomStamp, roomData, run.RunId);
 
                                 if (!string.IsNullOrEmpty(roomData.UserId) && GameState.Users.TryGetValue(roomData.UserId, out ScreepsUser? user))
                                 {
@@ -241,7 +254,9 @@ namespace UserTrackerShared.Managers
                         {
                             try
                             {
-                                UserHistoryWriter(Name, userKvp.Key, windowStart, userKvp.Value.TimeStamp, userKvp.Value, run.RunId);
+                                var userStamp = SubFileTimestamps.ForWindow(userKvp.Value.TimeStamp, PreviousFor("user:" + userKvp.Key), windowIndex, windowCount);
+                                thisFileTimestamps["user:" + userKvp.Key] = userKvp.Value.TimeStamp;
+                                UserHistoryWriter(Name, userKvp.Key, windowStart, userStamp, userKvp.Value, run.RunId);
                                 globalData.Combine(userKvp.Value);
                             }
                             catch (Exception ex)
@@ -252,9 +267,17 @@ namespace UserTrackerShared.Managers
 
                         if (dataByUser.Count > 0)
                         {
-                            GlobalHistoryWriter(Name, windowStart, globalData.TimeStamp, globalData, run.RunId);
+                            var globalStamp = SubFileTimestamps.ForWindow(globalData.TimeStamp, PreviousFor("global"), windowIndex, windowCount);
+                            thisFileTimestamps["global"] = globalData.TimeStamp;
+                            GlobalHistoryWriter(Name, windowStart, globalStamp, globalData, run.RunId);
                         }
                     }
+                    // Remembered after the file rather than during it: the windows inside a file must
+                    // measure against the file before, not against themselves.
+                    _previousFileTimestamps.Clear();
+                    foreach (var stamp in thisFileTimestamps) _previousFileTimestamps[stamp.Key] = stamp.Value;
+                    _previousFileTick = i;
+
                     if (generation != Volatile.Read(ref _syncGeneration)) return;
                     LastSyncTime = fileEnd;
 
