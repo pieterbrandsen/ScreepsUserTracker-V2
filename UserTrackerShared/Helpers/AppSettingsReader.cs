@@ -27,6 +27,17 @@ internal sealed class AppSettingsReader
         return value;
     }
 
+    /// <summary>
+    /// An optional int, so a setting can be added without every existing config file having to
+    /// carry it. Falls back on missing *and* unparseable rather than throwing: this is tuning,
+    /// and a typo in it should not stop a tracker from starting.
+    /// </summary>
+    public int GetInt(string key, int defaultValue)
+    {
+        var value = _settings[key];
+        return int.TryParse(value, out var result) && result > 0 ? result : defaultValue;
+    }
+
     public int GetRequiredInt(string key)
     {
         var value = _settings[key];

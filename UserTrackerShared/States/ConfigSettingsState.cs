@@ -45,6 +45,13 @@ namespace UserTrackerShared.States
         public static int PullBackwardsTickAmount { get; set; }
         public static int TicksInObject { get; set; }
         public static int TicksInFile { get; set; }
+
+        /// <summary>
+        /// How many history requests may be in flight at once. 484 rooms at 100 concurrent measured
+        /// about 1.1s per request and 5.4s per cycle, so this - not the size of the room list - is
+        /// what sets the pace. It is raised only as far as the game server beside it can take.
+        /// </summary>
+        public static int HistoryRequestConcurrency { get; set; }
         public static bool GetAllUsers { get; set; }
         public static bool StartsShards { get; set; }
         public static string LogsFolder { get; set; } = string.Empty;
@@ -98,6 +105,7 @@ namespace UserTrackerShared.States
 
             PullBackwardsTickAmount = reader.GetRequiredInt("PULL_BACKWARDS_TICK_AMOUNT");
             TicksInFile = reader.GetRequiredInt("TICKS_IN_FILE");
+            HistoryRequestConcurrency = reader.GetInt("HISTORY_REQUEST_CONCURRENCY", 100);
             TicksInObject = reader.GetRequiredInt("TICKS_IN_OBJECT");
             ValidateTickWindows();
             GetAllUsers = reader.GetRequiredBool("GET_ALL_USERS");
