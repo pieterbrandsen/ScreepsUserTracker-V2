@@ -3,42 +3,37 @@ using System.Collections.Concurrent;
 namespace UserTrackerShared.Helpers
 {
     /// <summary>
-    /// Asks rooms that just answered nothing a little less often, without letting any room go blind
-    /// for long.
+    /// Keeps a shard sync from asking for history that does not exist.
     ///
     /// <para>
-    /// `/room-history` answers HTTP 500 with an empty body when a room has no file for the window
-    /// being asked about. Measured on a private server: 484 rooms asked per cycle, about 50 able to
-    /// answer, 2042 of 2178 requests returning that 500. Each miss still costs a request and one of
-    /// the bounded API slots, so the cycle was spent mostly on rooms that had nothing to give, and
-    /// the sync trailed the server by roughly a thousand ticks.
+    /// `/room-history` answers HTTP 500 with an empty body for a room that has no file, and most
+    /// rooms on a map never will have one. Measured on a private server: 2042 of 2178 requests in a
+    /// cycle were that answer, 484 rooms were asked and about 50 could reply. Every one of those
+    /// misses still costs a request and one of the API's bounded slots, so a cycle is spent almost
+    /// entirely on rooms that cannot return anything, and the sync falls behind the server it is
+    /// meant to be following.
     /// </para>
     /// <para>
-    /// A room is not permanently empty, which is what shapes this. Measured on the same server: 275
-    /// distinct rooms produced history over a recent span while only about 50 had a file in any
-    /// given window. Empty is a property of a room *and a window*, not of a room. A colony starting
-    /// to mine a remote is that same fact from the other side: a room that answered nothing for
-    /// hours suddenly has files. So the backoff is short and hard-capped at
-    /// <see cref="MaxBackoffTicks"/> - ten windows - rather than clever. Anything longer trades away
-    /// data that is not ours to trade.
+    /// A room that misses is therefore skipped for a while - doubling from
+    /// <see cref="FirstBackoffTicks"/> up to <see cref="MaxBackoffTicks"/> - and asked again after
+    /// that. The backoff is capped rather than permanent because a room gains history the moment
+    /// somebody claims it, and a tracker that stopped asking would never notice. One success clears
+    /// the room entirely.
     /// </para>
     /// <para>
     /// Misses only count when something else in the same cycle succeeded. A server that is down,
-    /// restarting or unreachable misses every room at once, which says nothing about any of them;
-    /// without that rule one outage would sleep the whole map.
+    /// restarting or unreachable makes every room miss at once, and that says nothing about any
+    /// individual room; without this rule a single outage would put the whole map to sleep for the
+    /// maximum backoff, which is the failure this class exists to avoid, inverted.
     /// </para>
     /// </summary>
     public class RoomHistoryCooldown
     {
-        /// <summary>Two windows after a first miss: the cheapest useful saving.</summary>
-        public const long FirstBackoffTicks = 200;
+        /// <summary>How long a room is skipped after its first miss, in ticks.</summary>
+        public const long FirstBackoffTicks = 1000;
 
-        /// <summary>
-        /// Ten windows, and never more. A room that starts producing history - a new remote, an
-        /// invader, a claim - is picked up within this, so the worst case is bounded and small
-        /// rather than depending on where the room is or who is near it.
-        /// </summary>
-        public const long MaxBackoffTicks = 1000;
+        /// <summary>The ceiling on the backoff, so a room is always re-probed eventually.</summary>
+        public const long MaxBackoffTicks = 20000;
 
         private sealed class RoomState
         {
@@ -49,7 +44,7 @@ namespace UserTrackerShared.Helpers
         private readonly ConcurrentDictionary<string, RoomState> _sleeping = new();
         private readonly ConcurrentQueue<(string Room, long Tick)> _pendingMisses = new();
 
-        /// <summary>Rooms currently being skipped, so a shrinking room list is visible.</summary>
+        /// <summary>Rooms currently being skipped. Reported so a shrinking room list is visible.</summary>
         public int SleepingRooms => _sleeping.Count;
 
         /// <summary>True when this room should be asked for history at this tick.</summary>
@@ -59,8 +54,8 @@ namespace UserTrackerShared.Helpers
         }
 
         /// <summary>
-        /// Records what a fetch returned. Successes take effect immediately; misses wait for
-        /// <see cref="EndCycle"/> to say whether the server was answering anyone at all.
+        /// Records what a room's fetch returned. Successes take effect immediately; misses are held
+        /// until <see cref="EndCycle"/> can say whether the server was answering anyone at all.
         /// </summary>
         public void Record(string room, long tick, int statusCode)
         {
@@ -86,8 +81,8 @@ namespace UserTrackerShared.Helpers
                 var state = _sleeping.GetOrAdd(miss.Room, _ => new RoomState());
                 lock (state)
                 {
-                    // Capped before shifting: 200 << 31 overflows into nonsense, and a room that
-                    // missed 30 times is no more absent than one that missed 5.
+                    // Capped before shifting: 1000 << 31 would overflow into nonsense, and a room
+                    // that has missed 30 times is no more absent than one that missed 5 times.
                     state.ConsecutiveMisses = Math.Min(state.ConsecutiveMisses + 1, 16);
                     var backoff = FirstBackoffTicks << (state.ConsecutiveMisses - 1);
                     if (backoff <= 0 || backoff > MaxBackoffTicks) backoff = MaxBackoffTicks;
