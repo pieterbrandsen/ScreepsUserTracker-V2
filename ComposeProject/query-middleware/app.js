@@ -14,6 +14,13 @@ app.use(bodyParser.text({ type: '*/*', limit: '500mb' }));
 const PORT = 9001;
 const QUESTDB_URL = 'http://questdb:9000';
 
+// QuestDB's HTTP port serves the REST API, the web console and ILP ingestion together, so once
+// http.user/http.password are set every REST call needs them too. Built once and left undefined
+// when unset, which keeps this a no-op until auth is turned on.
+const questHttpAuth = process.env.QUESTDB_HTTP_USER
+  ? { username: process.env.QUESTDB_HTTP_USER, password: process.env.QUESTDB_HTTP_PASSWORD || '' }
+  : undefined;
+
 const pgPool = new Pool({
   host: process.env.QUESTDB_PG_HOST || 'questdb',
   port: Number.parseInt(process.env.QUESTDB_PG_PORT || '8812'),
@@ -155,6 +162,22 @@ function parseLooseBody(bodyText) {
   }
 }
 
+function requireIdentifier(value, name) {
+  if (!identifierPattern.test(String(value))) {
+    throw new Error(`Invalid ${name}`);
+  }
+  return value;
+}
+
+const sampleIntervalPattern = /^d+[smhdMy]$/;
+
+function requireSampleInterval(value) {
+  if (!sampleIntervalPattern.test(String(value))) {
+    throw new Error('Invalid sampleInterval');
+  }
+  return value;
+}
+
 function escapeSqlString(value) {
   return String(value).replaceAll(/'/g, "''");
 }
@@ -266,6 +289,19 @@ function getRequiredParams(params) {
 }
 
 export function substituteParameters(query, params) {
+  // These land in identifier positions - a table name and aggregate arguments - where quoting
+  // cannot save us, so they must look like identifiers or the request is refused. Everything the
+  // caller supplies is otherwise interpolated into SQL as-is, and this endpoint is reachable from
+  // the published port.
+  requireIdentifier(params.datasource, 'datasource');
+  if (!['global', 'user', 'room'].includes(params.usedDataType)) {
+    throw new Error('Invalid usedDataType');
+  }
+  String(params.data).split(',').forEach(field => requireIdentifier(field.trim(), 'data field'));
+  if (params.sampleInterval !== undefined) {
+    requireSampleInterval(params.sampleInterval);
+  }
+
   let substituted = query;
 
   if (params.aggregateSeries || params.usedDataType === 'global') {
@@ -284,6 +320,12 @@ export function substituteParameters(query, params) {
       value = Array.isArray(value) ? formatArrayParam(value) : `'${escapeSqlString(value)}'`;
     }
 
+    // fromTime and toTime sit inside quotes in the template, so an apostrophe would close the
+    // string and the rest would be SQL.
+    if (key === 'fromTime' || key === 'toTime') {
+      value = escapeSqlString(value);
+    }
+
     if (key === 'data') {
       const dataNames = params.dataNames.split(',').map(v => v.trim());
       const dataFields = value.split(',').map(v => v.trim());
@@ -297,13 +339,6 @@ export function substituteParameters(query, params) {
   });
 
   return substituted;
-}
-
-function requireIdentifier(value, name) {
-  if (!identifierPattern.test(String(value))) {
-    throw new Error(`Invalid ${name}`);
-  }
-  return value;
 }
 
 function getComparisonRequiredParams(params) {
@@ -406,6 +441,7 @@ async function executeQuery(finalQuery) {
   }
 
   const questResponse = await axios.get(`${QUESTDB_URL}/exec`, {
+        auth: questHttpAuth,
     params: { query: finalQuery.trim(), count: true },
     timeout: 600000,
     maxContentLength: Infinity,
@@ -507,6 +543,7 @@ app.post('/api/execute', async (req, res) => {
       console.log('Using REST API');
 
       const questResponse = await axios.get(`${QUESTDB_URL}/exec`, {
+        auth: questHttpAuth,
         params: {
           query: finalQuery.trim(),
           count: true

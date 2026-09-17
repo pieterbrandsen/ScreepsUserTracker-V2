@@ -61,7 +61,9 @@ namespace UserTrackerShared.Managers
                     _shardLogger.Information(message);
                     _ = StartUpdate();
 
-                    _setTimeTimer = new Timer(300000);
+                    // Also the worst-case delay before a world reset is noticed, so it is
+                    // configurable rather than a literal five minutes.
+                    _setTimeTimer = new Timer(Math.Max(1, ConfigSettingsState.ServerTimePollSeconds) * 1000);
                     _setTimeTimer.Elapsed += (s, e) => _ = StartUpdate();
                     _setTimeTimer.AutoReset = true;
                     _setTimeTimer.Enabled = true;

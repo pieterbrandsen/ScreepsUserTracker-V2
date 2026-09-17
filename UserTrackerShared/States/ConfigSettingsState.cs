@@ -52,6 +52,21 @@ namespace UserTrackerShared.States
         /// what sets the pace. It is raised only as far as the game server beside it can take.
         /// </summary>
         public static int HistoryRequestConcurrency { get; set; }
+
+        /// <summary>
+        /// How often the shard is asked for the server's current tick, in seconds. This is also how
+        /// long a world reset can go unnoticed: a benchmark of 20 000 ticks at 25ms lasts about
+        /// eight minutes, so the old fixed five minutes could cover most of a run. Lower it for a
+        /// benchmark tracker; the request is one call per interval.
+        /// </summary>
+        public static int ServerTimePollSeconds { get; set; }
+
+        /// <summary>
+        /// How far the observed tick must fall before it counts as a world reset. A stale or cached
+        /// reading from the server API is behind by a few ticks; a reset drops to zero from
+        /// whatever the run reached. One history file sits comfortably between the two.
+        /// </summary>
+        public static int RunResetTickThreshold { get; set; }
         public static bool GetAllUsers { get; set; }
         public static bool StartsShards { get; set; }
         public static string LogsFolder { get; set; } = string.Empty;
@@ -110,6 +125,8 @@ namespace UserTrackerShared.States
             PullBackwardsTickAmount = reader.GetRequiredInt("PULL_BACKWARDS_TICK_AMOUNT");
             TicksInFile = reader.GetRequiredInt("TICKS_IN_FILE");
             HistoryRequestConcurrency = reader.GetInt("HISTORY_REQUEST_CONCURRENCY", 100);
+            ServerTimePollSeconds = reader.GetInt("SERVER_TIME_POLL_SECONDS", 300);
+            RunResetTickThreshold = reader.GetInt("RUN_RESET_TICK_THRESHOLD", 100);
             TicksInObject = reader.GetRequiredInt("TICKS_IN_OBJECT");
             ValidateTickWindows();
             GetAllUsers = reader.GetRequiredBool("GET_ALL_USERS");

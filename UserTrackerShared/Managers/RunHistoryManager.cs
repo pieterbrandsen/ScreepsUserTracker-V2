@@ -10,6 +10,7 @@ public static class RunHistoryManager
     private static readonly ConcurrentDictionary<string, RunHistoryInfo> Runs = new(StringComparer.Ordinal);
     private static readonly object StateLock = new();
 
+
     internal static Func<DateTime> UtcNowProvider { get; set; } = () => DateTime.UtcNow;
 
     public static RunObservation ObserveTick(string shard, long tick)
@@ -21,11 +22,16 @@ public static class RunHistoryManager
 
         lock (StateLock)
         {
-            var hadRun = Runs.TryGetValue(shard, out var run);
+            Runs.TryGetValue(shard, out var run);
             run ??= Load(shard);
-            hadRun |= run != null;
 
-            var detectedReset = run != null && tick < run.LastObservedTick;
+            // A tick that moves backwards is how a reset announces itself, but a single reading
+            // is thin evidence: a stale or cached response from the server API looks identical,
+            // and acting on one splits a run in two irrevocably - new id, new version, cursor
+            // reset, and no way to merge the halves afterwards. A real reset drops the tick to
+            // near zero, so a drop must clear ResetTickThreshold to count.
+            var drop = run == null ? 0 : run.LastObservedTick - tick;
+            var detectedReset = drop >= Math.Max(1, ConfigSettingsState.RunResetTickThreshold);
             var startedNewRun = run == null || detectedReset;
             if (startedNewRun)
             {
@@ -38,7 +44,7 @@ public static class RunHistoryManager
 
             Runs[shard] = run!;
             Persist(run!);
-            return new RunObservation(Clone(run!), startedNewRun, detectedReset && hadRun);
+            return new RunObservation(Clone(run!), startedNewRun, detectedReset);
         }
     }
 
@@ -63,7 +69,12 @@ public static class RunHistoryManager
     {
         var now = DateTime.SpecifyKind(UtcNowProvider(), DateTimeKind.Utc);
         var suffix = Guid.NewGuid().ToString("N")[..8];
-        var runNumber = checked((previousRun?.RunNumber ?? 0) + 1);
+        // Seeded from what is already on disk rather than from the in-memory predecessor alone:
+        // if the state file is lost or corrupt, previousRun is null and the count would restart at
+        // 1, giving two different runs the same version. The id stays unique either way, but the
+        // version is what a comparison dashboard labels a series with.
+        var highestKnown = Math.Max(previousRun?.RunNumber ?? 0, HighestRunNumberOnDisk());
+        var runNumber = checked(highestKnown + 1);
         var version = ConfigSettingsState.RunVersion;
         if (ConfigSettingsState.RunVersionAutoIncrement)
         {
@@ -112,6 +123,40 @@ public static class RunHistoryManager
         var json = JsonConvert.SerializeObject(run, Formatting.Indented);
         File.WriteAllText(statePath, json);
         File.WriteAllText(Path.Combine(runDirectory, "run.json"), json);
+    }
+
+    /// <summary>
+    /// The highest run number any run directory records, so a lost state file cannot make the
+    /// numbering repeat itself. Returns 0 when nothing is readable - the caller then starts at 1,
+    /// which is the old behaviour and the best available.
+    /// </summary>
+    private static long HighestRunNumberOnDisk()
+    {
+        try
+        {
+            var runsDirectory = GetRunsDirectory();
+            if (!Directory.Exists(runsDirectory)) return 0;
+
+            long highest = 0;
+            foreach (var manifest in Directory.EnumerateFiles(runsDirectory, "run.json", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    var stored = JsonConvert.DeserializeObject<RunHistoryInfo>(File.ReadAllText(manifest));
+                    if (stored != null && stored.RunNumber > highest) highest = stored.RunNumber;
+                }
+                catch
+                {
+                    // One unreadable manifest must not stop the scan; the rest still bound the number.
+                }
+            }
+
+            return highest;
+        }
+        catch
+        {
+            return 0;
+        }
     }
 
     private static string GetRunsDirectory() => Path.Combine(ConfigSettingsState.ObjectsFolder, "Runs");

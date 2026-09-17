@@ -9,6 +9,7 @@ public sealed class RunHistoryManagerTests : IDisposable
 {
     private readonly string _tempRoot = Path.Combine(Path.GetTempPath(), "UserTrackerTests", Guid.NewGuid().ToString());
     private readonly string _previousObjectsFolder = ConfigSettingsState.ObjectsFolder;
+    private readonly int _previousResetThreshold = ConfigSettingsState.RunResetTickThreshold;
     private readonly bool _previousEnabled = ConfigSettingsState.RunHistoryEnabled;
     private readonly string _previousVersion = ConfigSettingsState.RunVersion;
     private readonly bool _previousAutoIncrement = ConfigSettingsState.RunVersionAutoIncrement;
@@ -19,6 +20,8 @@ public sealed class RunHistoryManagerTests : IDisposable
         Directory.CreateDirectory(_tempRoot);
         ConfigSettingsState.ObjectsFolder = _tempRoot;
         ConfigSettingsState.RunHistoryEnabled = true;
+        // Production reads this from config; a test process has to say what it means by a reset.
+        ConfigSettingsState.RunResetTickThreshold = 100;
         ConfigSettingsState.RunVersion = "commit-abc123";
         ConfigSettingsState.RunVersionAutoIncrement = false;
         ConfigSettingsState.RunVersionPrefix = string.Empty;
@@ -82,7 +85,7 @@ public sealed class RunHistoryManagerTests : IDisposable
         var first = RunHistoryManager.ObserveTick("performanceServer", 500);
         var second = RunHistoryManager.ObserveTick("performanceServer", 5);
         RunHistoryManager.ResetForTesting();
-        var restored = RunHistoryManager.ObserveTick("performanceServer", 100);
+        var restored = RunHistoryManager.ObserveTick("performanceServer", 5000);
         var third = RunHistoryManager.ObserveTick("performanceServer", 1);
 
         Assert.Equal("pandaserverperf-1", first.Run.Version);
@@ -100,9 +103,55 @@ public sealed class RunHistoryManagerTests : IDisposable
         RunHistoryManager.ResetForTesting();
         ConfigSettingsState.ObjectsFolder = _previousObjectsFolder;
         ConfigSettingsState.RunHistoryEnabled = _previousEnabled;
+        ConfigSettingsState.RunResetTickThreshold = _previousResetThreshold;
         ConfigSettingsState.RunVersion = _previousVersion;
         ConfigSettingsState.RunVersionAutoIncrement = _previousAutoIncrement;
         ConfigSettingsState.RunVersionPrefix = _previousPrefix;
         Directory.Delete(_tempRoot, true);
+    }
+
+    [Fact]
+    public void ObserveTick_IgnoresASmallBackwardsReading()
+    {
+        // A stale or cached response from the server API is behind by a few ticks and looks exactly
+        // like a reset. Acting on one splits a run irrevocably - new id, new version, cursor reset -
+        // so a drop has to clear RUN_RESET_TICK_THRESHOLD before it counts.
+        var first = RunHistoryManager.ObserveTick("performanceServer", 5000);
+        var blip = RunHistoryManager.ObserveTick("performanceServer", 4980);
+
+        Assert.False(blip.StartedNewRun);
+        Assert.False(blip.DetectedReset);
+        Assert.Equal(first.Run.RunId, blip.Run.RunId);
+    }
+
+    [Fact]
+    public void ObserveTick_StillCatchesARealReset()
+    {
+        var first = RunHistoryManager.ObserveTick("performanceServer", 20000);
+        var reset = RunHistoryManager.ObserveTick("performanceServer", 40);
+
+        Assert.True(reset.StartedNewRun);
+        Assert.True(reset.DetectedReset);
+        Assert.NotEqual(first.Run.RunId, reset.Run.RunId);
+    }
+
+    [Fact]
+    public void ObserveTick_DoesNotReuseARunNumberAfterTheStateFileIsLost()
+    {
+        // RunNumber seeds the version, and the version is what a comparison dashboard labels a
+        // series with. If a lost state file restarted the count, two different runs would carry the
+        // same label while the ids stayed unique - the confusing half of both worlds.
+        RunHistoryManager.ObserveTick("performanceServer", 1000);
+        RunHistoryManager.ObserveTick("performanceServer", 10);
+        var third = RunHistoryManager.ObserveTick("performanceServer", 5000);
+        Assert.Equal(2, third.Run.RunNumber);
+
+        var statePath = Path.Combine(ConfigSettingsState.ObjectsFolder, "Runs", ".state");
+        if (Directory.Exists(statePath)) Directory.Delete(statePath, true);
+        RunHistoryManager.ResetForTesting();
+
+        var afterLoss = RunHistoryManager.ObserveTick("performanceServer", 7000);
+
+        Assert.True(afterLoss.Run.RunNumber > 2, $"expected a number above 2, got {afterLoss.Run.RunNumber}");
     }
 }
