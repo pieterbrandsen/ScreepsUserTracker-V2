@@ -67,6 +67,13 @@ namespace UserTrackerShared.States
         /// whatever the run reached. One history file sits comfortably between the two.
         /// </summary>
         public static int RunResetTickThreshold { get; set; }
+
+        /// <summary>
+        /// Usernames whose rows are never written. The NPC accounts are not players and their
+        /// volume dwarfs the players' - Invader alone wrote 12 288 rows in a window where the
+        /// tracked account wrote 36 - so leaving them in makes every unscoped aggregate mostly NPC.
+        /// </summary>
+        public static HashSet<string> HiddenUsernames { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public static bool GetAllUsers { get; set; }
         public static bool StartsShards { get; set; }
         public static string LogsFolder { get; set; } = string.Empty;
@@ -127,6 +134,10 @@ namespace UserTrackerShared.States
             HistoryRequestConcurrency = reader.GetInt("HISTORY_REQUEST_CONCURRENCY", 100);
             ServerTimePollSeconds = reader.GetInt("SERVER_TIME_POLL_SECONDS", 300);
             RunResetTickThreshold = reader.GetInt("RUN_RESET_TICK_THRESHOLD", 100);
+            HiddenUsernames = new HashSet<string>(
+                reader.GetString("HIDDEN_USERNAMES", "Screeps,Invader")
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+                StringComparer.OrdinalIgnoreCase);
             TicksInObject = reader.GetRequiredInt("TICKS_IN_OBJECT");
             ValidateTickWindows();
             GetAllUsers = reader.GetRequiredBool("GET_ALL_USERS");

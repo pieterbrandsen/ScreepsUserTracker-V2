@@ -154,4 +154,30 @@ public sealed class RunHistoryManagerTests : IDisposable
 
         Assert.True(afterLoss.Run.RunNumber > 2, $"expected a number above 2, got {afterLoss.Run.RunNumber}");
     }
+
+    [Fact]
+    public void ObserveTick_GivesARunIdThatReadsAsTimeThenDate()
+    {
+        // 10:03 on 17 September 2026 -> 100309172026. The id is read by people first: in a Grafana
+        // legend, in a directory listing, in a manifest.
+        RunHistoryManager.UtcNowProvider = () => new DateTime(2026, 9, 17, 10, 3, 45, DateTimeKind.Utc);
+
+        var run = RunHistoryManager.ObserveTick("performanceServer", 100);
+
+        Assert.Equal("100309172026", run.Run.RunId);
+    }
+
+    [Fact]
+    public void ObserveTick_DoesNotReuseAnIdForTwoRunsInTheSameMinute()
+    {
+        // Two runs sharing an id would merge in every query that groups by it, which is worse than
+        // an ugly id. Seconds disambiguate.
+        RunHistoryManager.UtcNowProvider = () => new DateTime(2026, 9, 17, 10, 3, 45, DateTimeKind.Utc);
+        var first = RunHistoryManager.ObserveTick("performanceServer", 5000);
+        var second = RunHistoryManager.ObserveTick("performanceServer", 10);
+
+        Assert.Equal("100309172026", first.Run.RunId);
+        Assert.Equal("10034509172026", second.Run.RunId);
+        Assert.NotEqual(first.Run.RunId, second.Run.RunId);
+    }
 }

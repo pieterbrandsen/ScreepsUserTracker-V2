@@ -87,7 +87,7 @@ public static class RunHistoryManager
 
         return new RunHistoryInfo
         {
-            RunId = $"run-{now:yyyyMMddTHHmmssfffZ}-{suffix}",
+            RunId = BuildRunId(now, suffix),
             Version = version,
             RunNumber = runNumber,
             Shard = shard,
@@ -95,6 +95,34 @@ public static class RunHistoryManager
             InitialObservedTick = tick,
             LastObservedTick = tick
         };
+    }
+
+    /// <summary>
+    /// A run id meant to be read: HHmm then MMddyyyy, so 10:03 on 17 September 2026 is
+    /// 100309172026. Two runs inside one minute would otherwise share an id and silently merge
+    /// in every query, so a collision falls back to seconds, and then to a random suffix. Note
+    /// this orders lexicographically by time-of-day, not by date - sort runs by StartedAtUtc.
+    /// </summary>
+    internal static string BuildRunId(DateTime now, string suffix)
+    {
+        var byMinute = $"{now:HHmm}{now:MMddyyyy}";
+        if (!RunIdTaken(byMinute)) return byMinute;
+
+        var bySecond = $"{now:HHmmss}{now:MMddyyyy}";
+        return RunIdTaken(bySecond) ? $"{bySecond}-{suffix}" : bySecond;
+    }
+
+    private static bool RunIdTaken(string runId)
+    {
+        try
+        {
+            return Directory.Exists(Path.Combine(GetRunsDirectory(), Sanitize(runId)));
+        }
+        catch
+        {
+            // If the directory cannot be read we cannot prove the id is free, so assume it is not.
+            return true;
+        }
     }
 
     private static RunHistoryInfo? Load(string shard)

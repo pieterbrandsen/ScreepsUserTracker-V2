@@ -20,7 +20,7 @@ Set `RUN_VERSION_AUTO_INCREMENT=true` to replace the static version with `<prefi
 
 When `WRITE_HISTORY_FILES` is enabled, raw room history is retained under `OBJECTS_FOLDER/Runs/<run_id>/History/<base_tick>/<room>.json`. Each run also has a `run.json` manifest containing its ID, version, timestamps, shard, and observed tick range. The small state file in `OBJECTS_FOLDER/Runs/.state` lets a tracker restart continue the same run when the server tick has not reset.
 
-QuestDB history and tracker-performance rows receive `run_id`, `run_version`, and tick data only while run history is enabled. Grafana's **Performance Run Comparison** dashboard can select multiple runs and plots them against the numeric game tick rather than wall-clock time. Existing rows collected before this option was enabled have no run ID and are not shown in that dashboard.
+QuestDB history and tracker-performance rows receive `run_id`, `run_version`, and tick data only while run history is enabled. Grafana's **Performance Run Comparison** dashboard can select multiple runs and plots them against the numeric game tick rather than wall-clock time. The dashboard groups the same metrics as the MMO data dashboard into collapsible rows, and its **From tick** and **To tick** window follows the selected runs, defaulting to the lowest and highest tick recorded for them; type a value into either to zoom in. Existing rows collected before this option was enabled have no run ID and are not shown in that dashboard.
 
 ## History windows
 

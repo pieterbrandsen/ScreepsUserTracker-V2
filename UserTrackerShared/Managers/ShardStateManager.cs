@@ -231,6 +231,15 @@ namespace UserTrackerShared.Managers
                             try
                             {
                                 var roomData = kvp.Value;
+                                // Hidden accounts are dropped here rather than in each sink, so
+                                // the room row, the user aggregate and the global aggregate all
+                                // agree. Their effect on a tracked player survives: invaders in
+                                // our room are counted in our room's row, under our name.
+                                var owner = !string.IsNullOrEmpty(roomData.UserId)
+                                    && GameState.Users.TryGetValue(roomData.UserId, out var ownerUser)
+                                        ? ownerUser.Username
+                                        : string.Empty;
+                                if (UserVisibility.IsHidden(owner)) continue;
                                 var roomStamp = SubFileTimestamps.ForWindow(roomData.TimeStamp, PreviousFor("room:" + kvp.Key), windowIndex, windowCount);
                                 thisFileTimestamps["room:" + kvp.Key] = roomData.TimeStamp;
                                 await RoomHistoryWriter(Name, kvp.Key, windowStart, roomStamp, roomData, run.RunId);

@@ -8911,8 +8911,12 @@
       {
         "allowCustomValue": false,
         "current": {
-          "text": [],
-          "value": []
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
         },
         "datasource": {
           "type": "questdb-questdb-datasource",
@@ -8978,17 +8982,20 @@
           "text": "0",
           "value": "0"
         },
+        "datasource": {
+          "type": "questdb-questdb-datasource",
+          "uid": "P2596F1C8E12435D2"
+        },
+        "definition": "SELECT min(tick) FROM ${Server}_${UsedDataType}_history WHERE run_id IN ($Runs)",
+        "includeAll": false,
         "label": "From tick",
+        "multi": false,
         "name": "FromTick",
-        "options": [
-          {
-            "selected": true,
-            "text": "0",
-            "value": "0"
-          }
-        ],
-        "query": "0",
-        "type": "custom"
+        "options": [],
+        "query": "SELECT min(tick) FROM ${Server}_${UsedDataType}_history WHERE run_id IN ($Runs)",
+        "refresh": 1,
+        "sort": 0,
+        "type": "query"
       },
       {
         "allowCustomValue": true,
@@ -8996,17 +9003,20 @@
           "text": "50000",
           "value": "50000"
         },
+        "datasource": {
+          "type": "questdb-questdb-datasource",
+          "uid": "P2596F1C8E12435D2"
+        },
+        "definition": "SELECT max(tick) FROM ${Server}_${UsedDataType}_history WHERE run_id IN ($Runs)",
+        "includeAll": false,
         "label": "To tick",
+        "multi": false,
         "name": "ToTick",
-        "options": [
-          {
-            "selected": true,
-            "text": "50000",
-            "value": "50000"
-          }
-        ],
-        "query": "50000",
-        "type": "custom"
+        "options": [],
+        "query": "SELECT max(tick) FROM ${Server}_${UsedDataType}_history WHERE run_id IN ($Runs)",
+        "refresh": 1,
+        "sort": 0,
+        "type": "query"
       }
     ]
   },
