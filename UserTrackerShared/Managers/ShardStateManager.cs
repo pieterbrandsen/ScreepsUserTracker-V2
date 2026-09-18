@@ -100,6 +100,10 @@ namespace UserTrackerShared.Managers
         // if the previous file is missing, the gap says nothing about how long these ticks took.
         private readonly Dictionary<string, long> _previousFileTimestamps = [];
         private long _previousFileTick = long.MinValue;
+
+        // Files a live room did not answer for. `/room-history` cannot say whether a file is absent
+        // or merely late, so one answer is not enough to move past it.
+        private readonly PendingHistoryFiles _pendingFiles = new();
         public bool IsSyncing = false;
         private ConcurrentDictionary<long, ConcurrentDictionary<string, ScreepsRoomHistoryDto>> dataByWindow = new();
 
@@ -129,6 +133,7 @@ namespace UserTrackerShared.Managers
 
             Interlocked.Increment(ref _syncGeneration);
             LastSyncTime = null;
+            _pendingFiles.Clear();
             dataByWindow = new();
             _syncRequested = IsSyncing;
             if (ConfigSettingsState.RunHistoryEnabled)
@@ -148,6 +153,57 @@ namespace UserTrackerShared.Managers
                     observedTime);
             }
             return true;
+        }
+
+        /// <summary>
+        /// Asks again for the files a live room did not answer for.
+        ///
+        /// <para>
+        /// A 500 from `/room-history` means "no record" and also "not written yet", and the tracker
+        /// used to take the first reading and move on. Measured on a 25 000-tick benchmark: ticks
+        /// 24 400-24 490 were absent from the database while the server answered 200 for that file
+        /// afterwards - a hole no later cycle would ever have filled.
+        /// </para>
+        /// </summary>
+        private async Task RetryPendingFilesAsync(
+            long currentFile,
+            ConcurrentDictionary<long, ConcurrentDictionary<string, ScreepsRoomHistoryDto>> windowData,
+            RunHistoryInfo run)
+        {
+            var due = _pendingFiles.Due(currentFile);
+            if (due.Count == 0) return;
+
+            foreach (var (room, file) in due)
+            {
+                int status;
+                try
+                {
+                    status = await RoomDataHelper.GetAndHandleRoomData(Name, room, file, windowData, run.RunId);
+                }
+                catch (Exception ex)
+                {
+                    _shardLogger.Error(ex, "Error retrying room {Room} for tick {Tick}", room, file);
+                    status = 500;
+                }
+
+                if (status == 200)
+                {
+                    _pendingFiles.Succeeded(room, file);
+                    _shardLogger.Warning(
+                        "Recovered history for {Shard}/{Room} at tick {Tick} on a later attempt",
+                        Name, room, file);
+                    continue;
+                }
+
+                // Said out loud when it is finally given up on: the run is short those ticks, and a
+                // hole nobody mentions is how the first one went unnoticed for a week.
+                if (!_pendingFiles.Attempted(room, file))
+                {
+                    _shardLogger.Error(
+                        "No history for {Shard}/{Room} at tick {Tick} after every attempt; those ticks are lost",
+                        Name, room, file);
+                }
+            }
         }
 
         internal long GetSyncTime()
@@ -202,15 +258,22 @@ namespace UserTrackerShared.Managers
                             {
                                 var statusResult = await RoomDataHelper.GetAndHandleRoomData(Name, room, i, windowData, run.RunId);
                                 resultCodes.AddOrUpdate(statusResult, 1, (key, value) => value + 1);
+                                if (statusResult == 200) _pendingFiles.Succeeded(room, i);
+                                else _pendingFiles.Missed(room, i, ConfigSettingsState.TicksInFile);
                             }
                             catch (Exception ex)
                             {
                                 _shardLogger.Error(ex, "Error processing room {Room} for tick {Tick}", room, i);
                                 resultCodes.AddOrUpdate(500, 1, (key, value) => value + 1); // Error code
+                                _pendingFiles.Missed(room, i, ConfigSettingsState.TicksInFile);
                             }
                         }));
                     }
                     await Task.WhenAll(tasks);
+                    // Before the write below rather than after it: a file that arrives on a second
+                    // attempt lands in the same window buffer and is written with its own tick, in
+                    // this pass. Waiting would mean holding it until some later file's write.
+                    await RetryPendingFilesAsync(i, windowData, run);
 
                     var fileEnd = i + ConfigSettingsState.TicksInFile;
                     var windowCount = Math.Max(1, ConfigSettingsState.TicksInFile / Math.Max(1, ConfigSettingsState.TicksInObject));
@@ -224,7 +287,10 @@ namespace UserTrackerShared.Managers
                         var globalData = new ScreepsRoomHistoryDto();
                         var dataByUser = new Dictionary<string, ScreepsRoomHistoryDto>();
 
-                        var windowIndex = (int)((windowStart - i) / Math.Max(1, ConfigSettingsState.TicksInObject));
+                        // Relative to the window's own file: a window recovered from an earlier
+                        // file is written in this pass, and (windowStart - i) would be negative.
+                        var windowIndex = (int)((windowStart % Math.Max(1, ConfigSettingsState.TicksInFile))
+                            / Math.Max(1, ConfigSettingsState.TicksInObject));
                         var roomDataSnapshot = dataByRoom.ToArray();
                         foreach (var kvp in roomDataSnapshot)
                         {
