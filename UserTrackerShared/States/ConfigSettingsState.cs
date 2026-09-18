@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Configuration;
 using UserTrackerShared.Helpers;
 using AppSettingsReader = UserTrackerShared.Helpers.AppSettingsReader;
@@ -60,6 +60,26 @@ namespace UserTrackerShared.States
         /// benchmark tracker; the request is one call per interval.
         /// </summary>
         public static int ServerTimePollSeconds { get; set; }
+
+        /// <summary>
+        /// How often the claimed-room list is re-fetched from the server and merged into the rooms
+        /// being watched. `Start()` fetches it once, at process boot, and nothing refreshed it after
+        /// that - a room whose ownership changed while the process kept running (ours unclaiming and
+        /// being reclaimed, or a room a creep merely starts reserving) stayed invisible until the
+        /// process restarted. Measured: E6N9 unclaimed and was re-placed hours later; every other
+        /// room's rows advanced normally in between, but E6N9 got nothing until a restart.
+        ///
+        /// Merged additively only - a room dropping out of the response (unclaimed) never removes
+        /// it from the watch list, which would blind the tracker to it being reclaimed later. That
+        /// asymmetry is deliberate: missing a room briefly is recoverable by the next refresh; losing
+        /// the ability to ever notice it being reclaimed is not.
+        ///
+        /// Default 300 (five minutes) - negligible against a tracker that runs for days. The perf
+        /// tracker overrides it to 5, matching SERVER_TIME_POLL_SECONDS there: its runs last minutes,
+        /// not days, so a five-minute discovery delay could eat most of a run's usable data for a
+        /// room that only appeared partway through it.
+        /// </summary>
+        public static int RoomListRefreshSeconds { get; set; }
 
         /// <summary>
         /// How far the observed tick must fall before it counts as a world reset. A stale or cached
@@ -145,6 +165,7 @@ namespace UserTrackerShared.States
             TicksInFile = reader.GetRequiredInt("TICKS_IN_FILE");
             HistoryRequestConcurrency = reader.GetInt("HISTORY_REQUEST_CONCURRENCY", 100);
             ServerTimePollSeconds = reader.GetInt("SERVER_TIME_POLL_SECONDS", 300);
+            RoomListRefreshSeconds = reader.GetInt("ROOM_LIST_REFRESH_SECONDS", 300);
             RunResetTickThreshold = reader.GetInt("RUN_RESET_TICK_THRESHOLD", 100);
             RunHistoryKeep = reader.GetInt("RUN_HISTORY_KEEP", 10);
             HiddenUsernames = new HashSet<string>(

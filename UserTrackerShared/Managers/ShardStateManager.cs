@@ -4,6 +4,7 @@ using UserTrackerShared.DBClients;
 using UserTrackerShared.Helpers;
 using UserTrackerShared.Models;
 using UserTrackerShared.States;
+using UserTrackerShared.Models.ScreepsAPI;
 using UserTrackerShared.Utilities;
 using Timer = System.Timers.Timer;
 
@@ -14,6 +15,7 @@ namespace UserTrackerShared.Managers
         private readonly Serilog.ILogger _shardLogger = Logger.GetLogger(LogCategory.Shard);
         private readonly Serilog.ILogger _performanceLogger = Logger.GetLogger(LogCategory.PullPerformance);
         private Timer? _setTimeTimer;
+        private Timer? _roomListTimer;
         private int _syncGeneration;
         private bool _syncRequested;
 
@@ -29,36 +31,15 @@ namespace UserTrackerShared.Managers
                 try
                 {
                     _shardLogger.Information($"Starting ShardStateManager for {Name}");
-                    var response = await ScreepsAPI.GetAllMapStats(Name, "claim0");
-                    if (response == null)
+                    var loaded = await RefreshRoomsAsync();
+                    if (!loaded)
                     {
                         _shardLogger.Warning("Unable to load map stats for shard {Shard}; retrying in 30 seconds", Name);
                         await Task.Delay(TimeSpan.FromSeconds(30));
                         continue;
                     }
 
-                    foreach (var room in response.Rooms)
-                    {
-                        if (!Rooms.Contains(room.Key))
-                        {
-                            Rooms.Add(room.Key);
-                            _shardLogger.Information($"Added room {room.Key} to shard {Name}");
-                        }
-                    }
-                    foreach (var (userId, user) in response.Users)
-                    {
-                        if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(user.Username))
-                        {
-                            continue;
-                        }
-
-                        user.Id = userId;
-                        GameState.Users.TryAdd(userId, user);
-                    }
-                    _ = MergeInitialUsersAsync(response.Users);
-
-                    var message = $"Loaded Shard {Name} with rooms {response.Rooms.Count}";
-                    _shardLogger.Information(message);
+                    _shardLogger.Information($"Loaded Shard {Name} with rooms {Rooms.Count}");
                     _ = StartUpdate();
 
                     // Also the worst-case delay before a world reset is noticed, so it is
@@ -67,6 +48,15 @@ namespace UserTrackerShared.Managers
                     _setTimeTimer.Elapsed += (s, e) => _ = StartUpdate();
                     _setTimeTimer.AutoReset = true;
                     _setTimeTimer.Enabled = true;
+
+                    // The initial load above is a one-time snapshot; without this, a room whose
+                    // ownership changes after Start() returns - ours unclaiming and later being
+                    // reclaimed, or a room a creep merely starts reserving - stays unwatched for the
+                    // rest of the process's life.
+                    _roomListTimer = new Timer(Math.Max(1, ConfigSettingsState.RoomListRefreshSeconds) * 1000);
+                    _roomListTimer.Elapsed += (s, e) => _ = RefreshRoomsAsync();
+                    _roomListTimer.AutoReset = true;
+                    _roomListTimer.Enabled = true;
                     return;
                 }
                 catch (Exception ex)
@@ -75,6 +65,40 @@ namespace UserTrackerShared.Managers
                     await Task.Delay(TimeSpan.FromSeconds(30));
                 }
             }
+        }
+
+        /// <summary>
+        /// Fetches the claimed-room list and merges it into <see cref="Rooms"/> and
+        /// <see cref="GameState.Users"/>, additively only. Used both for the initial load in
+        /// <see cref="Start"/> and by <see cref="_roomListTimer"/> afterward - the same merge, run
+        /// again, is what turns a one-time snapshot into something that stays current.
+        /// </summary>
+        /// <returns>False when the server could not be reached; the caller decides how to retry.</returns>
+        internal async Task<bool> RefreshRoomsAsync()
+        {
+            var response = await MapStatsFetcher(Name, "claim0");
+            if (response == null) return false;
+
+            foreach (var room in response.Rooms)
+            {
+                if (!Rooms.Contains(room.Key))
+                {
+                    Rooms.Add(room.Key);
+                    _shardLogger.Information($"Added room {room.Key} to shard {Name}");
+                }
+            }
+            foreach (var (userId, user) in response.Users)
+            {
+                if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(user.Username))
+                {
+                    continue;
+                }
+
+                user.Id = userId;
+                GameState.Users.TryAdd(userId, user);
+            }
+            _ = MergeInitialUsersAsync(response.Users);
+            return true;
         }
 
         private async Task MergeInitialUsersAsync(IReadOnlyDictionary<string, ScreepsUser> users)
@@ -107,9 +131,22 @@ namespace UserTrackerShared.Managers
         public bool IsSyncing = false;
         private ConcurrentDictionary<long, ConcurrentDictionary<string, ScreepsRoomHistoryDto>> dataByWindow = new();
 
+        // A test seam, same shape as the writers below: the real implementation by default, swapped
+        // for a fake in tests so RefreshRoomsAsync's merge logic can be exercised without a server.
+        internal Func<string, string, Task<MapStatsResponse?>> MapStatsFetcher { get; set; } =
+            async (shard, statName) => (MapStatsResponse?)await ScreepsAPI.GetAllMapStats(shard, statName);
         internal Func<string, string, long, long, ScreepsRoomHistoryDto, string, Task> RoomHistoryWriter { get; set; } = DBClient.WriteScreepsRoomHistory;
         internal Action<string, string, long, long, ScreepsRoomHistoryDto, string> UserHistoryWriter { get; set; } = DBClient.WriteScreepsUserHistory;
         internal Action<string, long, long, ScreepsRoomHistoryDto, string> GlobalHistoryWriter { get; set; } = DBClient.WriteScreepsGlobalHistory;
+        internal Func<string, Task<long?>> LastSyncedTickReader { get; set; } = DBClient.GetLastSyncedTick;
+        internal Action<string, long> SyncCursorWriter { get; set; } = HistorySyncCursor.Write;
+
+        // Consulted at most once per process lifetime, on the very first sync only - never again,
+        // even though a mid-life world reset also sets LastSyncTime to null (see ObserveServerTime).
+        // Resuming from the database there would be wrong: that reset means the world's own clock
+        // just moved backwards, so whatever the database last held is no longer where the live
+        // clock is heading, and a naive resume there could park the cursor ahead of it permanently.
+        private bool _dbResumeAttempted;
 
 
         public async Task StartUpdate()
@@ -195,6 +232,15 @@ namespace UserTrackerShared.Managers
                     continue;
                 }
 
+                // A server that can say so has now said this file will never exist - a room that
+                // went quiet between one window and the next. Dropping it here rather than
+                // spending the remaining attempts on it keeps the error below meaning a real loss.
+                if (HistoryResponse.Classify(status) == HistoryOutcome.Absent)
+                {
+                    _pendingFiles.Dropped(room, file);
+                    continue;
+                }
+
                 // Said out loud when it is finally given up on: the run is short those ticks, and a
                 // hole nobody mentions is how the first one went unnoticed for a week.
                 if (!_pendingFiles.Attempted(room, file))
@@ -226,8 +272,26 @@ namespace UserTrackerShared.Managers
             var syncTime = GetSyncTime();
             if (LastSyncTime == null)
             {
-                // Begin on both a file and an output-window boundary, including at startup.
+                // The floor: however good a resume point the database offers, it is never trusted
+                // further back than this. A tracker that was down for a month resumes at "the
+                // configured cap", not at whatever ancient tick the database happens to remember.
                 var start = Math.Max(0, syncTime - ConfigSettingsState.PullBackwardsTickAmount);
+
+                if (!_dbResumeAttempted)
+                {
+                    _dbResumeAttempted = true;
+                    var lastSynced = await LastSyncedTickReader(Name);
+                    // Only trusted when it is strictly before the live clock. Equal or later means
+                    // the data is from a different world under the same shard name - true of every
+                    // perf-server benchmark, which reuses "shard" for every run - and resuming there
+                    // would park the cursor at or ahead of a clock that will never reach it.
+                    if (lastSynced.HasValue && lastSynced.Value < syncTime)
+                    {
+                        start = Math.Max(lastSynced.Value, start);
+                    }
+                }
+
+                // Begin on both a file and an output-window boundary, including at startup.
                 var alignment = Math.Max(ConfigSettingsState.TicksInFile, ConfigSettingsState.TicksInObject);
                 LastSyncTime = start - start % alignment;
             }
@@ -258,8 +322,22 @@ namespace UserTrackerShared.Managers
                             {
                                 var statusResult = await RoomDataHelper.GetAndHandleRoomData(Name, room, i, windowData, run.RunId);
                                 resultCodes.AddOrUpdate(statusResult, 1, (key, value) => value + 1);
-                                if (statusResult == 200) _pendingFiles.Succeeded(room, i);
-                                else _pendingFiles.Missed(room, i, ConfigSettingsState.TicksInFile);
+                                switch (HistoryResponse.Classify(statusResult))
+                                {
+                                    case HistoryOutcome.Data:
+                                        _pendingFiles.Succeeded(room, i);
+                                        break;
+                                    case HistoryOutcome.Absent:
+                                        // The server can tell the cases apart and says this window
+                                        // holds nothing for this room. Nothing to come back for.
+                                        break;
+                                    case HistoryOutcome.AskAgain:
+                                        _pendingFiles.Queue(room, i);
+                                        break;
+                                    default:
+                                        _pendingFiles.Missed(room, i, ConfigSettingsState.TicksInFile);
+                                        break;
+                                }
                             }
                             catch (Exception ex)
                             {
@@ -357,6 +435,12 @@ namespace UserTrackerShared.Managers
 
                     if (generation != Volatile.Read(ref _syncGeneration)) return;
                     LastSyncTime = fileEnd;
+                    // This is deliberately after every room and aggregate for the file. On a
+                    // restart we may repeat an interrupted file, but we must never skip one whose
+                    // writes had not completed. Unlike querying max(tick) from the history table,
+                    // this tiny cursor is constant-time even when that table contains hundreds of
+                    // millions of rows.
+                    SyncCursorWriter(Name, LastSyncTime.Value);
 
                     mainStopwatch.Stop();
                     var totalMilliseconds = mainStopwatch.ElapsedMilliseconds;
