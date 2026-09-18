@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Configuration;
 using System.IO;
@@ -709,6 +709,57 @@ namespace UserTracker.Tests.DBClients
             }
 
             return roomHistoryDto;
+        }
+
+        [Fact]
+        public void WriteScreepsRoomHistory_DropsRoomsOwnedByAHiddenUser()
+        {
+            // The room-level guard reads the user cache, which is still filling during the first
+            // window of a run - so rows arrived here unowned and were written with a name. Three
+            // Screeps-owned rows landed per run that way, in a table meant to hide them.
+            EnsureConfigInitialized();
+            ConfigSettingsState.HiddenUsernames = new HashSet<string>(new[] { "Screeps", "Invader" }, StringComparer.OrdinalIgnoreCase);
+            GameState.Users["npc-3"] = new ScreepsUser { Id = "npc-3", Username = "Screeps" };
+
+            var history = new ScreepsRoomHistoryDto();
+            history.UserId = "npc-3";
+
+            var points = CaptureUploadedPoints(() =>
+                QuestDBClientState.WriteScreepsRoomHistory("shard", "W1N1", 10, 20, history).GetAwaiter().GetResult());
+
+            Assert.Empty(points);
+        }
+
+        [Fact]
+        public void WriteScreepsRoomHistory_KeepsRoomsOwnedByEveryoneElse()
+        {
+            EnsureConfigInitialized();
+            ConfigSettingsState.HiddenUsernames = new HashSet<string>(new[] { "Screeps", "Invader" }, StringComparer.OrdinalIgnoreCase);
+            GameState.Users["player-1"] = new ScreepsUser { Id = "player-1", Username = "W7N3" };
+
+            var history = new ScreepsRoomHistoryDto();
+            history.UserId = "player-1";
+
+            var points = CaptureUploadedPoints(() =>
+                QuestDBClientState.WriteScreepsRoomHistory("shard", "W7N3", 10, 20, history).GetAwaiter().GetResult());
+
+            Assert.NotEmpty(points);
+            Assert.All(points, p => Assert.Equal("W7N3", p.Username));
+        }
+
+        [Fact]
+        public void WriteScreepsUserHistory_DropsHiddenUsers()
+        {
+            EnsureConfigInitialized();
+            ConfigSettingsState.HiddenUsernames = new HashSet<string>(new[] { "Screeps", "Invader" }, StringComparer.OrdinalIgnoreCase);
+
+            var hidden = CaptureUploadedPoints(() =>
+                QuestDBClientState.WriteScreepsUserHistory("shard", "Invader", 10, 20, new ScreepsRoomHistoryDto()));
+            var visible = CaptureUploadedPoints(() =>
+                QuestDBClientState.WriteScreepsUserHistory("shard", "W7N3", 10, 20, new ScreepsRoomHistoryDto()));
+
+            Assert.Empty(hidden);
+            Assert.NotEmpty(visible);
         }
 
         private static void EnsureConfigInitialized()

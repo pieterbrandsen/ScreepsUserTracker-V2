@@ -1,4 +1,4 @@
-using Newtonsoft.Json;
+﻿using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using QuestDB;
 using QuestDB.Senders;
@@ -1168,6 +1168,13 @@ namespace UserTrackerShared.DBClients
                         username = apiUser?.Username ?? "";
                     }
                 }
+                // Last point that knows the name. ShardStateManager drops hidden accounts before
+                // calling this, but it reads the user cache only - and the cache is still being
+                // filled for the first window of a run, so a row can arrive here as "unowned" and
+                // leave with a name. That is exactly how three Screeps-owned rows per run kept
+                // landing in a table that was supposed to hide them.
+                if (UserVisibility.IsHidden(username)) return;
+
                 var database = $"{ConfigSettingsState.ServerName}_room_history";
                 var questDBHistoryDTO = GetQuestDBDto(screepsRoomHistory);
 
@@ -1186,6 +1193,8 @@ namespace UserTrackerShared.DBClients
         {
             try
             {
+                if (UserVisibility.IsHidden(username)) return;
+
                 var database = $"{ConfigSettingsState.ServerName}_user_history";
                 var questDBHistoryDTO = GetQuestDBDto(screepsRoomHistory);
 
