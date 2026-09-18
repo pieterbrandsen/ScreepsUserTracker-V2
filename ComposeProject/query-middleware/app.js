@@ -84,8 +84,7 @@ ALIGN TO CALENDAR`,
 export const runComparisonQuery = {
   query: `SELECT tick, run_id, run_version, {{metric}}, avg({{data}}) AS value
 FROM {{datasource}}_{{usedDataType}}_history
-WHERE run_id IN ({{runs}})
-  AND tick >= {{fromTick}} AND tick <= {{toTick}}
+WHERE run_id IN ({{runs}}){{tickFilter}}
 {{usedDataTypeFilter}}
 GROUP BY tick, run_id, run_version, {{metric}}
 ORDER BY tick`,
@@ -100,6 +99,7 @@ ORDER BY tick`,
     'fromTick',
     'toTick'
   ],
+  optionalParams: ['fromTick', 'toTick'],
 };
 
 function parseLooseBody(bodyText) {
@@ -169,7 +169,7 @@ function requireIdentifier(value, name) {
   return value;
 }
 
-const sampleIntervalPattern = /^d+[smhdMy]$/;
+const sampleIntervalPattern = /^\d+[smhdMy]$/;
 
 function requireSampleInterval(value) {
   if (!sampleIntervalPattern.test(String(value))) {
@@ -341,8 +341,24 @@ export function substituteParameters(query, params) {
   return substituted;
 }
 
+// Blank means unbounded rather than zero, so an empty dashboard textbox widens the query instead of failing it.
+function parseOptionalTick(value, name) {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return undefined;
+  }
+
+  const trimmed = String(value).trim();
+  const tick = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(tick) || tick < 0 || String(tick) !== trimmed) {
+    throw new Error(`Invalid ${name}`);
+  }
+
+  return tick;
+}
+
 function getComparisonRequiredParams(params) {
-  const required = [...runComparisonQuery.params];
+  const required = runComparisonQuery.params
+    .filter(param => !runComparisonQuery.optionalParams.includes(param));
   if (params.usedDataType === 'global') {
     return required.filter(param => !['users', 'rooms'].includes(param));
   }
@@ -359,16 +375,23 @@ export function buildRunComparisonQuery(params) {
     throw new Error('Invalid usedDataType');
   }
 
-  const fromTick = Number.parseInt(params.fromTick, 10);
-  const toTick = Number.parseInt(params.toTick, 10);
-  if (!Number.isSafeInteger(fromTick) || !Number.isSafeInteger(toTick) || fromTick < 0 || toTick < fromTick) {
+  const fromTick = parseOptionalTick(params.fromTick, 'fromTick');
+  const toTick = parseOptionalTick(params.toTick, 'toTick');
+  if (fromTick !== undefined && toTick !== undefined && toTick < fromTick) {
     throw new Error('Invalid tick range');
+  }
+
+  const bounds = [];
+  if (fromTick !== undefined) {
+    bounds.push(`tick >= ${fromTick}`);
+  }
+  if (toTick !== undefined) {
+    bounds.push(`tick <= ${toTick}`);
   }
 
   const comparisonParams = {
     ...params,
-    fromTick,
-    toTick,
+    tickFilter: bounds.length > 0 ? `\n  AND ${bounds.join(' AND ')}` : '',
     metric: getMetric({ ...params, aggregateSeries: false }),
   };
   let query = runComparisonQuery.query;

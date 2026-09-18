@@ -7,6 +7,7 @@ namespace UserTrackerShared.Managers;
 
 public static class RunHistoryManager
 {
+    private static readonly Serilog.ILogger _logger = UserTrackerShared.Helpers.Logger.GetLogger(UserTrackerShared.Helpers.LogCategory.Shard);
     private static readonly ConcurrentDictionary<string, RunHistoryInfo> Runs = new(StringComparer.Ordinal);
     private static readonly object StateLock = new();
 
@@ -44,6 +45,7 @@ public static class RunHistoryManager
 
             Runs[shard] = run!;
             Persist(run!);
+            if (startedNewRun) PruneOldRuns(run!.RunId);
             return new RunObservation(Clone(run!), startedNewRun, detectedReset);
         }
     }
@@ -150,6 +152,75 @@ public static class RunHistoryManager
         {
             // A corrupt state file must not prevent collection. A new run will be created.
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Keeps the newest runs on disk and deletes the rest.
+    ///
+    /// <para>
+    /// Each run writes per-tick room snapshots under its own directory when WRITE_HISTORY_FILES is
+    /// on, and they are not small: a 20 000-tick run is a few megabytes, an overnight one reached
+    /// 816 MB. Nothing was ever deleting them. The newest <see cref="ConfigSettingsState.RunHistoryKeep"/>
+    /// runs stay, which is the practical version of "keep the ones nobody has copied yet" - a run
+    /// worth keeping is a recent one, and anything older has either been fetched or was not wanted.
+    /// </para>
+    /// <para>
+    /// Ordered by the run's own recorded start rather than by directory timestamps or by name: ids
+    /// read HHmm then MMddyyyy, which sorts by time of day rather than by date.
+    /// </para>
+    /// </summary>
+    private static void PruneOldRuns(string keepRunId)
+    {
+        var keep = ConfigSettingsState.RunHistoryKeep;
+        if (keep <= 0) return;
+
+        try
+        {
+            var runsDirectory = GetRunsDirectory();
+            if (!Directory.Exists(runsDirectory)) return;
+
+            var runs = new List<(string Path, DateTime StartedAt)>();
+            foreach (var directory in Directory.EnumerateDirectories(runsDirectory))
+            {
+                var name = Path.GetFileName(directory);
+                if (name.StartsWith('.') || name == Sanitize(keepRunId)) continue;
+
+                var startedAt = Directory.GetCreationTimeUtc(directory);
+                try
+                {
+                    var manifest = Path.Combine(directory, "run.json");
+                    if (File.Exists(manifest))
+                    {
+                        var stored = JsonConvert.DeserializeObject<RunHistoryInfo>(File.ReadAllText(manifest));
+                        if (stored != null && stored.StartedAtUtc != default) startedAt = stored.StartedAtUtc;
+                    }
+                }
+                catch
+                {
+                    // An unreadable manifest still has a directory timestamp to order by.
+                }
+
+                runs.Add((directory, startedAt));
+            }
+
+            // keep - 1, because the run being created is kept regardless and counts towards it.
+            foreach (var stale in runs.OrderByDescending(run => run.StartedAt).Skip(Math.Max(0, keep - 1)))
+            {
+                try
+                {
+                    Directory.Delete(stale.Path, recursive: true);
+                    _logger.Information("Removed old run directory {Path}", stale.Path);
+                }
+                catch (Exception exception)
+                {
+                    _logger.Warning(exception, "Could not remove old run directory {Path}", stale.Path);
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            _logger.Warning(exception, "Could not prune old run directories");
         }
     }
 

@@ -8922,16 +8922,43 @@
           "type": "questdb-questdb-datasource",
           "uid": "P2596F1C8E12435D2"
         },
-        "definition": "SELECT DISTINCT run_id FROM ${Server}_${UsedDataType}_history WHERE run_id IS NOT NULL AND run_id != '' ORDER BY run_id DESC",
+        "definition": "SELECT DISTINCT to_str(started, 'yyyy-MM-dd') AS day FROM (SELECT run_id, min(timestamp) AS started FROM ${Server}_${UsedDataType}_history WHERE run_id IS NOT NULL AND run_id != '' GROUP BY run_id) ORDER BY day DESC",
+        "description": "The day each run started. Narrows the run list below.",
+        "includeAll": true,
+        "label": "Run day",
+        "multi": true,
+        "name": "Day",
+        "options": [],
+        "query": "SELECT DISTINCT to_str(started, 'yyyy-MM-dd') AS day FROM (SELECT run_id, min(timestamp) AS started FROM ${Server}_${UsedDataType}_history WHERE run_id IS NOT NULL AND run_id != '' GROUP BY run_id) ORDER BY day DESC",
+        "refresh": 1,
+        "sort": 2,
+        "type": "query"
+      },
+      {
+        "allowCustomValue": false,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "questdb-questdb-datasource",
+          "uid": "P2596F1C8E12435D2"
+        },
+        "definition": "SELECT run_id AS __value, concat(to_str(started, 'yyyy-MM-dd HH:mm'), '  ', run_id) AS __text FROM (SELECT run_id, min(timestamp) AS started FROM ${Server}_${UsedDataType}_history WHERE run_id IS NOT NULL AND run_id != '' GROUP BY run_id) WHERE to_str(started, 'yyyy-MM-dd') IN ($Day) ORDER BY __text DESC",
         "includeAll": true,
         "label": "Runs",
         "multi": true,
         "name": "Runs",
         "options": [],
-        "query": "SELECT DISTINCT run_id FROM ${Server}_${UsedDataType}_history WHERE run_id IS NOT NULL AND run_id != '' ORDER BY run_id DESC",
+        "query": "SELECT run_id AS __value, concat(to_str(started, 'yyyy-MM-dd HH:mm'), '  ', run_id) AS __text FROM (SELECT run_id, min(timestamp) AS started FROM ${Server}_${UsedDataType}_history WHERE run_id IS NOT NULL AND run_id != '' GROUP BY run_id) WHERE to_str(started, 'yyyy-MM-dd') IN ($Day) ORDER BY __text DESC",
         "refresh": 1,
-        "sort": 3,
-        "type": "query"
+        "sort": 0,
+        "type": "query",
+        "description": "Labelled with the start time; newest first."
       },
       {
         "allowCustomValue": true,
@@ -8977,46 +9004,30 @@
         "type": "custom"
       },
       {
-        "allowCustomValue": true,
         "current": {
-          "text": "0",
-          "value": "0"
+          "text": "",
+          "value": ""
         },
-        "datasource": {
-          "type": "questdb-questdb-datasource",
-          "uid": "P2596F1C8E12435D2"
-        },
-        "definition": "SELECT min(tick) FROM ${Server}_${UsedDataType}_history WHERE run_id IN ($Runs)",
-        "includeAll": false,
+        "description": "Optional. Leave blank to start at the first recorded tick.",
         "label": "From tick",
-        "multi": false,
         "name": "FromTick",
         "options": [],
-        "query": "SELECT min(tick) FROM ${Server}_${UsedDataType}_history WHERE run_id IN ($Runs)",
-        "refresh": 1,
-        "sort": 0,
-        "type": "query"
+        "query": "",
+        "skipUrlSync": false,
+        "type": "textbox"
       },
       {
-        "allowCustomValue": true,
         "current": {
-          "text": "50000",
-          "value": "50000"
+          "text": "",
+          "value": ""
         },
-        "datasource": {
-          "type": "questdb-questdb-datasource",
-          "uid": "P2596F1C8E12435D2"
-        },
-        "definition": "SELECT max(tick) FROM ${Server}_${UsedDataType}_history WHERE run_id IN ($Runs)",
-        "includeAll": false,
+        "description": "Optional. Leave blank to run to the latest recorded tick.",
         "label": "To tick",
-        "multi": false,
         "name": "ToTick",
         "options": [],
-        "query": "SELECT max(tick) FROM ${Server}_${UsedDataType}_history WHERE run_id IN ($Runs)",
-        "refresh": 1,
-        "sort": 0,
-        "type": "query"
+        "query": "",
+        "skipUrlSync": false,
+        "type": "textbox"
       }
     ]
   },

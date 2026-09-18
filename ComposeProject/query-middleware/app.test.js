@@ -97,6 +97,70 @@ test('builds a run comparison query with tick and run filters', () => {
   assert.match(query, /GROUP BY tick, run_id, run_version, shard, user/);
 });
 
+test('leaves the tick filter out when neither bound is given', () => {
+  const query = buildRunComparisonQuery({
+    datasource: 'performance',
+    data: 'controllerlevel',
+    usedDataType: 'global',
+    runs: ['run-a'],
+    shards: ['performanceServer'],
+    fromTick: '',
+    toTick: '',
+  });
+
+  assert.doesNotMatch(query, /tick >=|tick <=/);
+  assert.match(query, /WHERE run_id IN \('run-a'\)/);
+});
+
+test('applies only the bound that was supplied', () => {
+  const lowerOnly = buildRunComparisonQuery({
+    datasource: 'performance',
+    data: 'controllerlevel',
+    usedDataType: 'global',
+    runs: ['run-a'],
+    shards: ['performanceServer'],
+    fromTick: 500,
+  });
+
+  assert.match(lowerOnly, /AND tick >= 500/);
+  assert.doesNotMatch(lowerOnly, /tick <=/);
+
+  const upperOnly = buildRunComparisonQuery({
+    datasource: 'performance',
+    data: 'controllerlevel',
+    usedDataType: 'global',
+    runs: ['run-a'],
+    shards: ['performanceServer'],
+    toTick: 900,
+  });
+
+  assert.match(upperOnly, /AND tick <= 900/);
+  assert.doesNotMatch(upperOnly, /tick >=/);
+});
+
+test('rejects a tick bound that is not a whole tick number', () => {
+  assert.throws(() => buildRunComparisonQuery({
+    datasource: 'performance',
+    data: 'controllerlevel',
+    usedDataType: 'global',
+    runs: ['run-a'],
+    shards: ['performanceServer'],
+    toTick: '50000; drop table x',
+  }), /Invalid toTick/);
+});
+
+test('rejects a reversed tick range', () => {
+  assert.throws(() => buildRunComparisonQuery({
+    datasource: 'performance',
+    data: 'controllerlevel',
+    usedDataType: 'global',
+    runs: ['run-a'],
+    shards: ['performanceServer'],
+    fromTick: 900,
+    toTick: 100,
+  }), /Invalid tick range/);
+});
+
 test('rejects unsafe table and field identifiers in run comparisons', () => {
   assert.throws(() => buildRunComparisonQuery({
     datasource: 'performance; drop table x',

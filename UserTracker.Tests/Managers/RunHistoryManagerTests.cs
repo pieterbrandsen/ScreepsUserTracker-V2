@@ -20,6 +20,7 @@ public sealed class RunHistoryManagerTests : IDisposable
         ConfigSettingsState.RunHistoryEnabled = true;
         // Production reads this from config; a test process has to say what it means by a reset.
         ConfigSettingsState.RunResetTickThreshold = 100;
+        ConfigSettingsState.RunHistoryKeep = 0;
         ConfigSettingsState.RunVersion = "commit-abc123";
         RunHistoryManager.ResetForTesting();
         RunHistoryManager.UtcNowProvider = () => new DateTime(2026, 9, 17, 12, 34, 56, DateTimeKind.Utc);
@@ -129,5 +130,52 @@ public sealed class RunHistoryManagerTests : IDisposable
         Assert.Equal("100309172026", first.Run.RunId);
         Assert.Equal("10034509172026", second.Run.RunId);
         Assert.NotEqual(first.Run.RunId, second.Run.RunId);
+    }
+
+    [Fact]
+    public void ObserveTick_KeepsOnlyTheNewestRunDirectories()
+    {
+        // Per-tick snapshots are not small - one overnight run reached 816 MB - and nothing else
+        // deletes them. The newest few stay; the rest go when a new run starts.
+        ConfigSettingsState.RunHistoryKeep = 3;
+
+        var ids = new List<string>();
+        for (var i = 0; i < 5; i++)
+        {
+            RunHistoryManager.UtcNowProvider = () => new DateTime(2026, 9, 18, 10, i, 0, DateTimeKind.Utc);
+            RunHistoryManager.ObserveTick("performanceServer", 10_000);
+            var started = RunHistoryManager.ObserveTick("performanceServer", 1);
+            ids.Add(started.Run.RunId);
+        }
+
+        var runsDirectory = Path.Combine(ConfigSettingsState.ObjectsFolder, "Runs");
+        var remaining = Directory.EnumerateDirectories(runsDirectory)
+            .Select(Path.GetFileName)
+            .Where(name => name != null && !name.StartsWith('.'))
+            .ToList();
+
+        Assert.Equal(3, remaining.Count);
+        Assert.Contains(ids[^1], remaining);
+        Assert.DoesNotContain(ids[0], remaining);
+    }
+
+    [Fact]
+    public void ObserveTick_KeepsEverythingWhenRetentionIsZero()
+    {
+        ConfigSettingsState.RunHistoryKeep = 0;
+
+        for (var i = 0; i < 4; i++)
+        {
+            RunHistoryManager.UtcNowProvider = () => new DateTime(2026, 9, 18, 11, i, 0, DateTimeKind.Utc);
+            RunHistoryManager.ObserveTick("performanceServer", 10_000);
+            RunHistoryManager.ObserveTick("performanceServer", 1);
+        }
+
+        var runsDirectory = Path.Combine(ConfigSettingsState.ObjectsFolder, "Runs");
+        var remaining = Directory.EnumerateDirectories(runsDirectory)
+            .Select(Path.GetFileName)
+            .Count(name => name != null && !name.StartsWith('.'));
+
+        Assert.True(remaining >= 4, $"expected every run kept, found {remaining}");
     }
 }

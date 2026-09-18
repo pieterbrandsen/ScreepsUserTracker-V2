@@ -74,6 +74,13 @@ namespace UserTrackerShared.States
         /// tracked account wrote 36 - so leaving them in makes every unscoped aggregate mostly NPC.
         /// </summary>
         public static HashSet<string> HiddenUsernames { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// How many run directories to keep. Each holds per-tick room snapshots when
+        /// WRITE_HISTORY_FILES is on, and nothing else deletes them - one overnight run reached
+        /// 816 MB. 0 keeps everything.
+        /// </summary>
+        public static int RunHistoryKeep { get; set; }
         public static bool GetAllUsers { get; set; }
         public static bool StartsShards { get; set; }
         public static string LogsFolder { get; set; } = string.Empty;
@@ -139,6 +146,7 @@ namespace UserTrackerShared.States
             HistoryRequestConcurrency = reader.GetInt("HISTORY_REQUEST_CONCURRENCY", 100);
             ServerTimePollSeconds = reader.GetInt("SERVER_TIME_POLL_SECONDS", 300);
             RunResetTickThreshold = reader.GetInt("RUN_RESET_TICK_THRESHOLD", 100);
+            RunHistoryKeep = reader.GetInt("RUN_HISTORY_KEEP", 10);
             HiddenUsernames = new HashSet<string>(
                 reader.GetString("HIDDEN_USERNAMES", "Screeps,Invader")
                     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
