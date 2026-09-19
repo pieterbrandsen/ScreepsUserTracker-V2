@@ -607,12 +607,203 @@ namespace UserTrackerShared.Helpers
                 : 0;
             var rawSpend =
                 (actionLog.Repair != null ? workCount : 0) +
-                (actionLog.Build != null ? workCount : 0) +
+                (actionLog.Build != null ? workCount * 5 : 0) +
                 (actionLog.UpgradeController != null ? workCount : 0);
 
             var unexplained = (currentEnergy - previousEnergy) - rawHarvest + rawSpend;
             return unexplained < 0 ? -unexplained : 0;
         }
+
+        /// <summary>
+        /// Every place energy can be held in a room, at this raw tick - the room-wide analogue
+        /// of a single creep's Store, and the input ComputeRoomEnergyLosses diffs tick to tick.
+        /// Enumerated from the model rather than hand-picked: every StoredStructure-derived type
+        /// (extension, spawn, tower, link, storage, container, lab, factory, power spawn,
+        /// terminal, invader core, nuker), plus tombstones and ruins (which hold a Store but are
+        /// not StoredStructure), plus every creep's own store across all four categories, plus
+        /// dropped ground resources.
+        ///
+        /// Deliberately excludes: power banks (their power resource is not this ledger's
+        /// concern, and they are usually neutral); sources (a Store there, if present, is
+        /// unharvested potential, not held energy - already the harvest term, counting it here
+        /// too would double-count it).
+        /// </summary>
+        public static decimal ComputeRoomTotalEnergy(ScreepsRoomHistory his)
+        {
+            var s = his.Structures;
+            decimal total = 0;
+            foreach (StoredStructure structure in s.Extensions.Values.Cast<StoredStructure>()
+                .Concat(s.Spawns.Values).Concat(s.Towers.Values).Concat(s.Links.Values)
+                .Concat(s.Storages.Values).Concat(s.Containers.Values).Concat(s.Labs.Values)
+                .Concat(s.Factories.Values).Concat(s.PowerSpawns.Values).Concat(s.Terminals.Values)
+                .Concat(s.InvaderCores.Values).Concat(s.Nukers.Values))
+            {
+                total += structure.Store?.energy ?? 0;
+            }
+            foreach (var tombstone in s.Tombstones.Values) total += tombstone.Store?.energy ?? 0;
+            foreach (var ruin in s.Ruins.Values) total += ruin.Store?.energy ?? 0;
+
+            foreach (BaseCreep creep in his.Creeps.OwnedCreeps.Values.Cast<BaseCreep>()
+                .Concat(his.Creeps.EnemyCreeps.Values).Concat(his.Creeps.OtherCreeps.Values)
+                .Concat(his.Creeps.PowerCreeps.Values))
+            {
+                total += creep.Store?.energy ?? 0;
+            }
+
+            foreach (var groundResource in his.GroundResources.Values) total += groundResource.energy ?? 0;
+
+            return total;
+        }
+
+        /// <summary>
+        /// The same WORK-count estimate ConvertActiongLog uses for Harvest/Repair/Build/
+        /// UpgradeController (see ComputeTransferOutflow's summary), applied across every creep
+        /// in the given set rather than accumulated into one category's DTO - ComputeRoomEnergyLosses
+        /// needs everyone's flow, not just owned creeps'.
+        ///
+        /// A harvest aimed at the room's mineral is excluded entirely, not priced at any rate.
+        /// ActionLog.Harvest is only ever an {x,y} coordinate (see TransferEnergyAction's summary
+        /// for why nothing here carries an amount) - it does not say which target was harvested,
+        /// so a mineral harvest and a source harvest are indistinguishable except by checking
+        /// whether that coordinate lands on the room's mineral. A mineral harvest yields a
+        /// mineral resource, not energy, at HARVEST_MINERAL_POWER, not the source's
+        /// HARVEST_POWER=2 this method assumes - crediting it here would be wrong on both the
+        /// rate and the resource. Verified against real captured history: zero of this room's
+        /// harvest events landed on its mineral, so this was previously untested, not merely
+        /// unlikely.
+        /// </summary>
+        private static (decimal harvest, decimal spend) SumHarvestAndSpend(IEnumerable<BaseCreep> creeps, StructureMineral? mineral)
+        {
+            decimal harvest = 0, spend = 0;
+            var bodyParts = new CountByPartDto();
+            var intentMap = new IntentMapDto();
+            foreach (var creep in creeps)
+            {
+                if (creep.ActionLog == null) continue;
+                bodyParts.Clear();
+                intentMap.Clear();
+                ConvertBody(creep.Body, bodyParts);
+                ComputeExtraIntentPower(creep.Body, bodyParts, intentMap);
+                var workCount = bodyParts.Work;
+
+                if (creep.ActionLog.Harvest != null)
+                {
+                    var atMineral = mineral != null
+                        && creep.ActionLog.Harvest.X == mineral.X && creep.ActionLog.Harvest.Y == mineral.Y;
+                    if (!atMineral) harvest += Math.Round(workCount * 2 + intentMap.Harvest * 2);
+                }
+                if (creep.ActionLog.Repair != null) spend += workCount;
+                if (creep.ActionLog.Build != null) spend += workCount * 5;
+                if (creep.ActionLog.UpgradeController != null) spend += workCount;
+            }
+            return (harvest, spend);
+        }
+
+        /// <summary>
+        /// TOWER_ENERGY_COST (screeps/common lib/constants.js) per attack/repair/heal - a flat
+        /// cost per action, not derived from body parts, drawn from the tower's own store. A
+        /// tower carries the same ActionLog shape as a creep (Attack/Repair/Heal, {x,y} only,
+        /// same reasoning as everywhere else in this file), just with no WORK-count-based rate
+        /// to fall back on, since a tower has no body - the cost is simply fixed.
+        ///
+        /// Named explicitly here (added to spend) rather than left to fall into the losses
+        /// residual as an unnamed structure-total drop: a defended room firing on invaders
+        /// should read as tower spend, not be mistaken for decay.
+        /// </summary>
+        private static decimal SumTowerSpend(IEnumerable<StructureTower> towers)
+        {
+            const decimal towerEnergyCost = 10;
+            decimal spend = 0;
+            foreach (var tower in towers)
+            {
+                if (tower.ActionLog == null) continue;
+                if (tower.ActionLog.Attack != null) spend += towerEnergyCost;
+                if (tower.ActionLog.Repair != null) spend += towerEnergyCost;
+                if (tower.ActionLog.Heal != null) spend += towerEnergyCost;
+            }
+            return spend;
+        }
+
+        /// <summary>
+        /// A snapshot of the room's energy carried from one tick to the next by
+        /// ComputeRoomEnergyLosses - see its summary for why spawn cost is measured this way
+        /// rather than priced from a body.
+        /// </summary>
+        public sealed class RoomEnergySnapshot
+        {
+            public decimal TotalEnergy { get; init; }
+            public decimal ExtensionAndSpawnEnergy { get; init; }
+            public HashSet<string> SpawningSpawnIds { get; init; } = [];
+        }
+
+        public static RoomEnergySnapshot SnapshotRoomEnergy(ScreepsRoomHistory his)
+        {
+            var s = his.Structures;
+            return new RoomEnergySnapshot
+            {
+                TotalEnergy = ComputeRoomTotalEnergy(his),
+                ExtensionAndSpawnEnergy = s.Extensions.Values.Sum(e => e.Store?.energy ?? 0)
+                    + s.Spawns.Values.Sum(sp => sp.Store?.energy ?? 0),
+                SpawningSpawnIds = s.Spawns.Where(kv => kv.Value.Spawning != null).Select(kv => kv.Key).ToHashSet(),
+            };
+        }
+
+        /// <summary>
+        /// The room-wide conservation check: harvest - spawning - build - upgrade - repair -
+        /// losses = change in total stored energy. "Regeneration" is folded into harvest - a
+        /// source regenerating capacity is not itself stored energy, only harvesting converts it,
+        /// so a separate term would have nothing real behind it.
+        ///
+        /// Spawning is measured, not priced from a body. A first attempt summed BODYPART_COST
+        /// for any creep with ActionLog.Spawned set, which is wrong on two counts, found against
+        /// real captured history (a mature bot's room, 2,000 ticks): the engine deducts the full
+        /// cost the instant spawnCreep() is called - up to needTime ticks (body.length * 3)
+        /// before the creep exists as an object, let alone finishes spawning - and no fixture in
+        /// this investigation ever showed a truthy Spawned marker at all. That mistimed pricing
+        /// showed up as ~550-560 spikes exactly matching a spawned body's real cost, landing
+        /// entirely on "losses" instead. Fixed by watching the thing that actually happens at
+        /// the right tick: a Spawn's own Spawning sub-object turning non-null, cross-checked
+        /// against the real Extensions+Spawns energy drop that tick - a direct measurement, so
+        /// it is exactly right regardless of which extensions fed the spawn.
+        ///
+        /// Losses is solved for as the residual, not measured directly - decay of dropped
+        /// resources, tombstones, ruins and stored structures all fall out of it automatically as
+        /// long as ComputeRoomTotalEnergy accounts for everywhere energy can sit, which it does;
+        /// this is deliberately not a hardcoded decay-rate constant. The residual also absorbs
+        /// any error already present in the harvest/spend estimates themselves (they assume
+        /// unlimited source/store capacity, same as ComputeTransferOutflow's caveat), and any
+        /// draw on PowerSpawns (power processing, a real but separately-unmodeled sink) - this is
+        /// one lumped number, not a clean decay measurement in isolation.
+        ///
+        /// Link-to-link transfers (LINK_LOSS_RATIO=0.03, screeps/common lib/constants.js) need no
+        /// code here at all: the sender loses the full amount, the receiver gains that amount
+        /// minus the 3% loss, and both links' stores are already inside ComputeRoomTotalEnergy -
+        /// the amount cancels and only the 3% loss survives into delta, exactly as a real net
+        /// outflow should. It lands in the losses residual, same as decay, because the given
+        /// equation names no separate "link loss" term for it to go to instead.
+        ///
+        /// (null, current snapshot) on a room's first observed tick - nothing to diff against
+        /// yet, but the snapshot is still returned so the caller has a baseline for next tick.
+        /// </summary>
+        public static (decimal? losses, RoomEnergySnapshot snapshot) ComputeRoomEnergyLosses(ScreepsRoomHistory his, RoomEnergySnapshot? previous)
+        {
+            var normalCreeps = his.Creeps.OwnedCreeps.Values.Cast<BaseCreep>()
+                .Concat(his.Creeps.EnemyCreeps.Values).Concat(his.Creeps.OtherCreeps.Values);
+            var (harvest, spend) = SumHarvestAndSpend(normalCreeps.Concat(his.Creeps.PowerCreeps.Values), his.Structures.Mineral);
+            spend += SumTowerSpend(his.Structures.Towers.Values);
+            var current = SnapshotRoomEnergy(his);
+
+            if (previous == null) return (null, current);
+
+            var newlySpawning = current.SpawningSpawnIds.Except(previous.SpawningSpawnIds).Any();
+            var spawnCost = newlySpawning
+                ? Math.Max(0, previous.ExtensionAndSpawnEnergy - current.ExtensionAndSpawnEnergy)
+                : 0;
+
+            var delta = current.TotalEnergy - previous.TotalEnergy;
+            return (harvest - spawnCost - spend - delta, current);
+        }
+
         public static void ConvertActiongLog(ActionLog actionLog, ActionLogDto actionLogDto, CountByPartDto body, IntentMapDto intentPowerMap, decimal? creep_oldFatigue)
         {
             if (actionLog == null) return;
@@ -677,7 +868,10 @@ namespace UserTrackerShared.Helpers
             if (actionLog.Build != null)
             {
                 actionLogDto.Build.Count += 1m / ConfigSettingsState.TicksInObject;
-                actionLogDto.Build.Outflow += workCount / ConfigSettingsState.TicksInObject;
+                // Unlike Repair (REPAIR_POWER/REPAIR_COST cancel to a 1:1 rate) build's energy
+                // cost equals its progress rate 1:1, i.e. BUILD_POWER=5 per WORK - same rate as
+                // Effect below, not workCount alone.
+                actionLogDto.Build.Outflow += workCount * 5 / ConfigSettingsState.TicksInObject;
                 actionLogDto.Build.Effect += (decimal)Convert.ToInt64(Math.Round(workCount * 5 + intentPowerMap.Build * 5)) / ConfigSettingsState.TicksInObject;
             }
             if (actionLog.UpgradeController != null)
