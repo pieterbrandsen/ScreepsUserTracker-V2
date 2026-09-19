@@ -43,6 +43,14 @@ namespace UserTrackerShared.Helpers
 
                 if (roomData.TryGetValue("ticks", out JToken? jTokenTicks) && jTokenTicks is JObject jObjectTicks)
                 {
+                    // Scoped to this one file fetch (TicksInFile ticks, e.g. 100), not persisted
+                    // across calls: the first tick of every file therefore has no baseline to
+                    // diff a creep's store against, so CreepEnergyOutflow's transferEnergy
+                    // contribution is 0 for any transfer landing on exactly that tick - at most
+                    // 1 tick in TicksInFile, and only when a transfer happens to fall there. See
+                    // ComputeTransferOutflow.
+                    var previousOwnedCreepEnergy = new Dictionary<string, decimal>();
+
                     for (int i = 0; i < ConfigSettingsState.TicksInFile; i++)
                     {
                         long tickNumber = roomHistory.Base + i;
@@ -65,7 +73,7 @@ namespace UserTrackerShared.Helpers
                             }
                         }
 
-                        roomHistoryDto.Update(roomHistory);
+                        roomHistoryDto.Update(roomHistory, previousOwnedCreepEnergy);
                     }
                 }
 

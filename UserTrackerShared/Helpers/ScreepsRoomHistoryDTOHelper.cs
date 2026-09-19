@@ -385,7 +385,16 @@ namespace UserTrackerShared.Helpers
                 RangedHeal = 0;
             }
         }
-        public static CreepDto ConvertCreeps(List<BaseCreep> creeps, CreepDto creepsDto)
+        /// <summary>
+        /// The room-history action log has no amount for transferEnergy - see
+        /// TransferEnergyAction. previousOwnedCreepEnergy, when supplied, lets a transfer's
+        /// outflow be reconstructed from this creep's own store delta since the last tick it was
+        /// seen; keyed by creep id, and owned by the caller (RoomDataHelper.GetAndHandleRoomData),
+        /// which is the one place that already iterates ticks for one room in strict order.
+        /// Omitted (null) for enemy/other/power creeps: CreepEnergyInflow/Outflow only ever
+        /// summed OwnedCreeps, and this does not change that scope.
+        /// </summary>
+        public static CreepDto ConvertCreeps(List<BaseCreep> creeps, CreepDto creepsDto, Dictionary<string, decimal>? previousOwnedCreepEnergy = null)
         {
             var intentMap = new IntentMapDto();
             var creepsDtoBodyPart = new CountByPartDto();
@@ -394,10 +403,26 @@ namespace UserTrackerShared.Helpers
                 creepsDto.Count += 1m / ConfigSettingsState.TicksInObject;
                 ConvertBody(creep.Body, creepsDtoBodyPart);
                 ComputeExtraIntentPower(creep.Body, creepsDtoBodyPart, intentMap);
+
+                var currentEnergy = creep.Store?.energy;
+                if (previousOwnedCreepEnergy != null && creep.Id != null && creep.ActionLog?.TransferEnergy != null
+                    && currentEnergy != null && previousOwnedCreepEnergy.TryGetValue(creep.Id, out var previousEnergy))
+                {
+                    creep.ActionLog.TransferEnergy.Outflow = ComputeTransferOutflow(
+                        previousEnergy, currentEnergy.Value, creep.ActionLog, creepsDtoBodyPart.Work, intentMap);
+                }
+
                 ConvertActiongLog(creep.ActionLog ?? new ActionLog(), creepsDto.ActionLog, creepsDtoBodyPart, intentMap, creep._oldFatigue);
                 if (creep.Store != null)
                 {
                     ProcessStore(creepsDto.Store, creep.Store);
+                }
+
+                // Recorded even on a tick with no transfer, and even on a creep's first observed
+                // tick (nothing to diff against yet) - next tick's diff needs this one's value.
+                if (previousOwnedCreepEnergy != null && creep.Id != null && currentEnergy != null)
+                {
+                    previousOwnedCreepEnergy[creep.Id] = currentEnergy.Value;
                 }
 
                 creepsDto.BodyParts.Move += creepsDtoBodyPart.Move / ConfigSettingsState.TicksInObject;
@@ -562,6 +587,32 @@ namespace UserTrackerShared.Helpers
             }
             return intentMap;
         }
+        /// <summary>
+        /// A transfer's amount cannot be read from the action log (see TransferEnergyAction), so
+        /// it is recovered as a residual: this creep's store change since the last tick it was
+        /// seen, minus what harvest/repair/build/upgradeController already explain via their own
+        /// WORK-count estimates (mirroring ConvertActiongLog's math for those four exactly, so
+        /// the residual does not double-count anything they already claimed).
+        ///
+        /// Only returns an outflow (a negative residual): the engine logs transferEnergy only on
+        /// the sending creep, never the receiver, so a negative residual on a tagged creep is
+        /// safely attributable to an outgoing transfer. A positive residual - withdraw, pickup,
+        /// or being the receiving end of someone else's transfer - is a real, separate inflow
+        /// gap this does not attempt to close, and returns 0 rather than guess at its cause.
+        /// </summary>
+        public static decimal ComputeTransferOutflow(decimal previousEnergy, decimal currentEnergy, ActionLog actionLog, decimal workCount, IntentMapDto intentPowerMap)
+        {
+            var rawHarvest = actionLog.Harvest != null
+                ? Math.Round(workCount * 2 + intentPowerMap.Harvest * 2)
+                : 0;
+            var rawSpend =
+                (actionLog.Repair != null ? workCount : 0) +
+                (actionLog.Build != null ? workCount : 0) +
+                (actionLog.UpgradeController != null ? workCount : 0);
+
+            var unexplained = (currentEnergy - previousEnergy) - rawHarvest + rawSpend;
+            return unexplained < 0 ? -unexplained : 0;
+        }
         public static void ConvertActiongLog(ActionLog actionLog, ActionLogDto actionLogDto, CountByPartDto body, IntentMapDto intentPowerMap, decimal? creep_oldFatigue)
         {
             if (actionLog == null) return;
@@ -635,6 +686,15 @@ namespace UserTrackerShared.Helpers
                 actionLogDto.UpgradeController.Outflow += workCount / ConfigSettingsState.TicksInObject;
                 actionLogDto.UpgradeController.Effect += (decimal)Convert.ToInt64(Math.Round(workCount + intentPowerMap.UpgradeController)) / ConfigSettingsState.TicksInObject;
             }
+            if (actionLog.TransferEnergy != null)
+            {
+                // Count is exact (the action log tells us this happened); Outflow is whatever
+                // ComputeTransferOutflow already wrote onto this same object in ConvertCreeps,
+                // 0 if no previous-tick baseline was available. Not read from JSON - see
+                // TransferEnergyAction.
+                actionLogDto.TransferEnergy.Count += 1m / ConfigSettingsState.TicksInObject;
+                actionLogDto.TransferEnergy.Outflow += actionLog.TransferEnergy.Outflow / ConfigSettingsState.TicksInObject;
+            }
             #endregion
             #region Generic
             //actionLogDto.Move.Count += creep_oldFatigue == 0 ? 1m : 0m / ConfigSettingsState.TicksInObject;
@@ -649,10 +709,6 @@ namespace UserTrackerShared.Helpers
             if (actionLog.Produce != null)
             {
                 actionLogDto.Produce.Count += 1m / ConfigSettingsState.TicksInObject;
-            }
-            if (actionLog.TransferEnergy != null)
-            {
-                actionLogDto.TransferEnergy.Count += 1m / ConfigSettingsState.TicksInObject;
             }
             if (actionLog.AttackController != null)
             {
@@ -784,6 +840,7 @@ namespace UserTrackerShared.Helpers
             a.ReserveController.Count += b.ReserveController.Count;
             a.Produce.Count += b.Produce.Count;
             a.TransferEnergy.Count += b.TransferEnergy.Count;
+            a.TransferEnergy.Outflow += b.TransferEnergy.Outflow;
             a.AttackController.Count += b.AttackController.Count;
             a.RunReaction.Count += b.RunReaction.Count;
             a.ReverseReaction.Count += b.ReverseReaction.Count;

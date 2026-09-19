@@ -377,7 +377,7 @@ namespace UserTrackerShared.Models
         [JsonProperty("produce")]
         public Produce? Produce { get; set; }
         [JsonProperty("transferEnergy")]
-        public Coordinate? TransferEnergy { get; set; }
+        public TransferEnergyAction? TransferEnergy { get; set; }
         [JsonProperty("attackController")]
         public object? AttackController { get; set; }
         [JsonProperty("runReaction")]
@@ -411,6 +411,23 @@ namespace UserTrackerShared.Models
         public decimal X { get; set; }
         [JsonProperty("y")]
         public decimal Y { get; set; }
+    }
+    /// <summary>
+    /// The room-history action log records where an action happened, never how much energy
+    /// moved - verified against real captured fixtures (UserTracker.Tests/Files/case1.json,
+    /// case3.json): harvest, upgradeController and transferEnergy all deserialize to a bare
+    /// {x,y}, on real creeps, across two different history files. There is no amount field to
+    /// read for transferEnergy, unlike harvest/repair/build/upgradeController, which have a
+    /// fixed energy-per-WORK-part-per-tick rate an estimate can be built from.
+    ///
+    /// Outflow is therefore not part of the JSON payload - it has no [JsonProperty] and
+    /// deserialization leaves it at 0. It is filled in afterwards, once, from the creep's own
+    /// store delta between this tick and the last: see
+    /// ScreepsRoomHistoryDtoHelper.ComputeTransferOutflow and its caller in ConvertCreeps.
+    /// </summary>
+    public class TransferEnergyAction : Coordinate
+    {
+        public decimal Outflow { get; set; } = 0;
     }
     public class MemoryMove
     {

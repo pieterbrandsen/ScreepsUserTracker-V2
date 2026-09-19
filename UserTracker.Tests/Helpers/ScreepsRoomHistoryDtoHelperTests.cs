@@ -136,7 +136,7 @@ public class ScreepsRoomHistoryDtoHelperTests
             Harvest = new Coordinate(),
             Build = new Coordinate(),
             Say = new SayAction(),
-            TransferEnergy = new Coordinate()
+            TransferEnergy = new TransferEnergyAction()
         };
         var actionLogDto = new ActionLogDto();
         var body = new CountByPartDto { Attack = 2, Heal = 1, Work = 3 };
@@ -161,6 +161,120 @@ public class ScreepsRoomHistoryDtoHelperTests
         Assert.Equal(20m / ticks, actionLogDto.Build.Effect);
         Assert.Equal(1m / ticks, actionLogDto.Say.Count);
         Assert.Equal(1m / ticks, actionLogDto.TransferEnergy.Count);
+    }
+
+    // ComputeTransferOutflow: the room-history action log has no amount for transferEnergy
+    // (see TransferEnergyAction) - these cover the store-delta reconstruction directly, then
+    // ConvertCreeps end to end below.
+
+    [Fact]
+    public void ComputeTransferOutflow_AttributesStoreDropToTransfer_WhenNothingElseExplainsIt()
+    {
+        var actionLog = new ActionLog { TransferEnergy = new TransferEnergyAction() };
+
+        // Store dropped 40 with no harvest/repair/build/upgrade this tick - a plain creep-to-
+        // structure or creep-to-creep transfer explains all of it.
+        var outflow = ScreepsRoomHistoryDtoHelper.ComputeTransferOutflow(
+            previousEnergy: 100, currentEnergy: 60, actionLog, workCount: 0, new ScreepsRoomHistoryDtoHelper.IntentMapDto());
+
+        Assert.Equal(40m, outflow);
+    }
+
+    [Fact]
+    public void ComputeTransferOutflow_SubtractsSameTickHarvestFirst()
+    {
+        // 5 WORK harvesting (5*2=10) while the store still drops by 40: the transfer must be
+        // sized off the residual (50), not the raw store delta, or it would understate it.
+        var actionLog = new ActionLog { TransferEnergy = new TransferEnergyAction(), Harvest = new Coordinate() };
+
+        var outflow = ScreepsRoomHistoryDtoHelper.ComputeTransferOutflow(
+            previousEnergy: 100, currentEnergy: 60, actionLog, workCount: 5, new ScreepsRoomHistoryDtoHelper.IntentMapDto());
+
+        Assert.Equal(50m, outflow);
+    }
+
+    [Fact]
+    public void ComputeTransferOutflow_SubtractsSameTickSpendFirst()
+    {
+        // 4 WORK building (spends 4) while the store only drops by 10 net: the transfer is the
+        // remaining 6, not the full 10 - repair/build/upgrade are already accounted elsewhere.
+        var actionLog = new ActionLog { TransferEnergy = new TransferEnergyAction(), Build = new Coordinate() };
+
+        var outflow = ScreepsRoomHistoryDtoHelper.ComputeTransferOutflow(
+            previousEnergy: 100, currentEnergy: 90, actionLog, workCount: 4, new ScreepsRoomHistoryDtoHelper.IntentMapDto());
+
+        Assert.Equal(6m, outflow);
+    }
+
+    [Fact]
+    public void ComputeTransferOutflow_ReturnsZero_WhenTheResidualIsAnInflow()
+    {
+        // Store went UP beyond what harvest explains - withdraw, pickup, or receiving someone
+        // else's transfer. A real gap (see docs), but not one this method invents an answer for.
+        var actionLog = new ActionLog { TransferEnergy = new TransferEnergyAction() };
+
+        var outflow = ScreepsRoomHistoryDtoHelper.ComputeTransferOutflow(
+            previousEnergy: 100, currentEnergy: 150, actionLog, workCount: 0, new ScreepsRoomHistoryDtoHelper.IntentMapDto());
+
+        Assert.Equal(0m, outflow);
+    }
+
+    private static BaseCreep MakeOwnedCreep(string id, decimal energy, int workParts = 0, ActionLog? actionLog = null)
+    {
+        var body = new List<BodyPart>();
+        for (var i = 0; i < workParts; i++) body.Add(new BodyPart { Type = "work" });
+        return new BaseCreep
+        {
+            Id = id,
+            Body = body.ToArray(),
+            Store = new Store { energy = energy },
+            ActionLog = actionLog ?? new ActionLog(),
+        };
+    }
+
+    [Fact]
+    public void ConvertCreeps_ReportsNoTransferOutflow_OnACreepsFirstObservedTick()
+    {
+        var previous = new Dictionary<string, decimal>();
+        var creep = MakeOwnedCreep("creep1", energy: 60, actionLog: new ActionLog { TransferEnergy = new TransferEnergyAction() });
+
+        var result = ScreepsRoomHistoryDtoHelper.ConvertCreeps([creep], new CreepDto(), previous);
+
+        // No baseline yet - nothing to diff against, so no outflow is invented.
+        Assert.Equal(0m, result.ActionLog.TransferEnergy.Outflow * ConfigSettingsState.TicksInObject);
+        // But the baseline is now recorded, for next tick.
+        Assert.Equal(60m, previous["creep1"]);
+    }
+
+    [Fact]
+    public void ConvertCreeps_ComputesTransferOutflow_AcrossTwoConsecutiveTicks()
+    {
+        var previous = new Dictionary<string, decimal>();
+        var ticks = ConfigSettingsState.TicksInObject;
+
+        // Tick 1: just seeds the baseline, no transferEnergy this tick.
+        var tick1 = MakeOwnedCreep("creep1", energy: 100);
+        ScreepsRoomHistoryDtoHelper.ConvertCreeps([tick1], new CreepDto(), previous);
+        Assert.Equal(100m, previous["creep1"]);
+
+        // Tick 2: same creep, store dropped 25, tagged with transferEnergy this tick.
+        var tick2 = MakeOwnedCreep("creep1", energy: 75, actionLog: new ActionLog { TransferEnergy = new TransferEnergyAction() });
+        var result = ScreepsRoomHistoryDtoHelper.ConvertCreeps([tick2], new CreepDto(), previous);
+
+        Assert.Equal(25m, result.ActionLog.TransferEnergy.Outflow * ticks);
+        Assert.Equal(75m, previous["creep1"]);
+    }
+
+    [Fact]
+    public void ConvertCreeps_LeavesTransferOutflowAtZero_WhenNoDictionaryIsSupplied()
+    {
+        // Enemy/other/power creeps call this with previousOwnedCreepEnergy omitted (default
+        // null) - existing behaviour for those must be untouched.
+        var creep = MakeOwnedCreep("creep1", energy: 60, actionLog: new ActionLog { TransferEnergy = new TransferEnergyAction() });
+
+        var result = ScreepsRoomHistoryDtoHelper.ConvertCreeps([creep], new CreepDto());
+
+        Assert.Equal(0m, result.ActionLog.TransferEnergy.Outflow);
     }
 }
 

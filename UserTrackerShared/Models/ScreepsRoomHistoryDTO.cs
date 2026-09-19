@@ -72,7 +72,13 @@ namespace UserTrackerShared.Models
         public GenericActionDto Say { get; set; } = new GenericActionDto();
         public GenericActionDto ReserveController { get; set; } = new GenericActionDto();
         public GenericActionDto Produce { get; set; } = new GenericActionDto();
-        public GenericActionDto TransferEnergy { get; set; } = new GenericActionDto();
+        /// <summary>
+        /// Outflow here is a reconstruction, not a direct measurement like Repair/Build's -
+        /// see TransferEnergyAction. Kept as the same OutlflowActionDto shape so it sums into
+        /// CreepEnergyOutflow the same way; Effect is unused (transferEnergy has no analogous
+        /// "hits repaired"-style secondary metric) and stays 0.
+        /// </summary>
+        public OutlflowActionDto TransferEnergy { get; set; } = new OutlflowActionDto();
         public GenericActionDto AttackController { get; set; } = new GenericActionDto();
         public GenericActionDto RunReaction { get; set; } = new GenericActionDto();
         public GenericActionDto ReverseReaction { get; set; } = new GenericActionDto();
@@ -517,9 +523,14 @@ namespace UserTrackerShared.Models
             }
         }
 
-        public void ProcessCreeps(ScreepsRoomHistory his)
+        /// <summary>
+        /// previousOwnedCreepEnergy is only ever applied to OwnedCreeps, matching the existing
+        /// scope of CreepEnergyInflow/Outflow (QuestDBClient.GetCreepIntentsCounts reads only
+        /// OwnedCreeps) - enemy/other/power creeps' transfers are not reconstructed.
+        /// </summary>
+        public void ProcessCreeps(ScreepsRoomHistory his, Dictionary<string, decimal>? previousOwnedCreepEnergy = null)
         {
-            Creeps.OwnedCreeps = ScreepsRoomHistoryDtoHelper.ConvertCreeps(his.Creeps.OwnedCreeps.Values.ToList<BaseCreep>(), Creeps.OwnedCreeps);
+            Creeps.OwnedCreeps = ScreepsRoomHistoryDtoHelper.ConvertCreeps(his.Creeps.OwnedCreeps.Values.ToList<BaseCreep>(), Creeps.OwnedCreeps, previousOwnedCreepEnergy);
             Creeps.EnemyCreeps = ScreepsRoomHistoryDtoHelper.ConvertCreeps(his.Creeps.EnemyCreeps.Values.ToList<BaseCreep>(), Creeps.EnemyCreeps);
             Creeps.OtherCreeps = ScreepsRoomHistoryDtoHelper.ConvertCreeps(his.Creeps.OtherCreeps.Values.ToList<BaseCreep>(), Creeps.OtherCreeps);
 
@@ -544,7 +555,7 @@ namespace UserTrackerShared.Models
             Structures = ScreepsRoomHistoryDtoHelper.CombineStructures(Structures, his.Structures);
         }
 
-        public void Update(ScreepsRoomHistory his)
+        public void Update(ScreepsRoomHistory his, Dictionary<string, decimal>? previousOwnedCreepEnergy = null)
         {
             TimeStamp = his.TimeStamp;
             Base = his.Base;
@@ -557,7 +568,7 @@ namespace UserTrackerShared.Models
             }
 
             ProcessGroundResources(his);
-            ProcessCreeps(his);
+            ProcessCreeps(his, previousOwnedCreepEnergy);
             ProcessStructures(his);
         }
         public void Combine(ScreepsRoomHistoryDto hisDto)
