@@ -250,7 +250,8 @@ namespace UserTracker.Tests.DBClients
                 "attack", "attacked", "ranged_attack", "ranged_mass_attacked",
                 "ranged_heal", "heal", "healed", "harvest", "repair", "build",
                 "upgrade_controller", "move", "say", "reserve_controller",
-                "attack_controller", "produce", "transfer_energy",
+                "attack_controller", "produce", "transfer_energy", "withdraw",
+                "pickup", "drop",
                 "run_reaction", "reverse_reaction", "spawned", "power"
             };
 

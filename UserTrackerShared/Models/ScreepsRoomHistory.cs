@@ -378,6 +378,12 @@ namespace UserTrackerShared.Models
         public Produce? Produce { get; set; }
         [JsonProperty("transferEnergy")]
         public TransferEnergyAction? TransferEnergy { get; set; }
+        [JsonProperty("withdraw")]
+        public WithdrawAction? Withdraw { get; set; }
+        [JsonProperty("pickup")]
+        public PickupAction? Pickup { get; set; }
+        [JsonProperty("drop")]
+        public DropAction? Drop { get; set; }
         [JsonProperty("attackController")]
         public object? AttackController { get; set; }
         [JsonProperty("runReaction")]
@@ -413,21 +419,65 @@ namespace UserTrackerShared.Models
         public decimal Y { get; set; }
     }
     /// <summary>
-    /// The room-history action log records where an action happened, never how much energy
-    /// moved - verified against real captured fixtures (UserTracker.Tests/Files/case1.json,
-    /// case3.json): harvest, upgradeController and transferEnergy all deserialize to a bare
-    /// {x,y}, on real creeps, across two different history files. There is no amount field to
-    /// read for transferEnergy, unlike harvest/repair/build/upgradeController, which have a
-    /// fixed energy-per-WORK-part-per-tick rate an estimate can be built from.
+    /// Upstream @screeps/engine writes only {x,y} here for a creep's own transfer() - verified
+    /// against real captured history across two servers: zero occurrences of an amount, ever.
+    /// Only links and invader-core ever populated transferEnergy at all; creep-to-creep
+    /// transfer, withdraw, pickup and drop left no trace whatsoever, on any object, because none
+    /// of those four intent processors touch actionLog - the validated amount they compute
+    /// right before mutating store simply never reaches anywhere persisted. See
+    /// github.com/pieterbrandsen/engine#actionlog-real-amounts (processor/intents/creeps/
+    /// {transfer,withdraw,pickup,drop}.js), which adds Amount/ResourceType/TargetId at that
+    /// exact point.
     ///
-    /// Outflow is therefore not part of the JSON payload - it has no [JsonProperty] and
-    /// deserialization leaves it at 0. It is filled in afterwards, once, from the creep's own
-    /// store delta between this tick and the last: see
-    /// ScreepsRoomHistoryDtoHelper.ComputeTransferOutflow and its caller in ConvertCreeps.
+    /// Amount is therefore null on an unpatched server - not every server monitored here runs
+    /// the fork - and Outflow falls back to the pre-fork reconstruction from the creep's own
+    /// store delta in that case: see ScreepsRoomHistoryDtoHelper.ComputeTransferOutflow and its
+    /// caller in ConvertCreeps. When Amount is present, Outflow is assigned from it directly.
     /// </summary>
     public class TransferEnergyAction : Coordinate
     {
+        [JsonProperty("amount")]
+        public decimal? Amount { get; set; }
+        [JsonProperty("resourceType")]
+        public string? ResourceType { get; set; }
+        [JsonProperty("targetId")]
+        public string? TargetId { get; set; }
         public decimal Outflow { get; set; } = 0;
+    }
+    /// <summary>
+    /// Only ever present on the forked engine (see TransferEnergyAction's summary) - there is no
+    /// pre-fork reconstruction for withdraw, so this is null on an unpatched server rather than
+    /// an estimate.
+    /// </summary>
+    public class WithdrawAction : Coordinate
+    {
+        [JsonProperty("amount")]
+        public decimal? Amount { get; set; }
+        [JsonProperty("resourceType")]
+        public string? ResourceType { get; set; }
+        [JsonProperty("targetId")]
+        public string? TargetId { get; set; }
+    }
+    /// <summary>Only ever present on the forked engine - see WithdrawAction's summary.</summary>
+    public class PickupAction : Coordinate
+    {
+        [JsonProperty("amount")]
+        public decimal? Amount { get; set; }
+        [JsonProperty("resourceType")]
+        public string? ResourceType { get; set; }
+        [JsonProperty("targetId")]
+        public string? TargetId { get; set; }
+    }
+    /// <summary>
+    /// Only ever present on the forked engine - see WithdrawAction's summary. No TargetId: drop()
+    /// has no target, it creates a new ground pile at the creep's own position.
+    /// </summary>
+    public class DropAction : Coordinate
+    {
+        [JsonProperty("amount")]
+        public decimal? Amount { get; set; }
+        [JsonProperty("resourceType")]
+        public string? ResourceType { get; set; }
     }
     public class MemoryMove
     {

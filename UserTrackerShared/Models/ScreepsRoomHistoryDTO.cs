@@ -73,12 +73,20 @@ namespace UserTrackerShared.Models
         public GenericActionDto ReserveController { get; set; } = new GenericActionDto();
         public GenericActionDto Produce { get; set; } = new GenericActionDto();
         /// <summary>
-        /// Outflow here is a reconstruction, not a direct measurement like Repair/Build's -
-        /// see TransferEnergyAction. Kept as the same OutlflowActionDto shape so it sums into
-        /// CreepEnergyOutflow the same way; Effect is unused (transferEnergy has no analogous
-        /// "hits repaired"-style secondary metric) and stays 0.
+        /// Outflow is a direct measurement on a patched engine (TransferEnergyAction.Amount -
+        /// see its summary) and a reconstruction otherwise. Kept as the same OutlflowActionDto
+        /// shape either way so it sums into CreepEnergyOutflow the same way; Effect is unused
+        /// (transferEnergy has no analogous "hits repaired"-style secondary metric) and stays 0.
         /// </summary>
         public OutlflowActionDto TransferEnergy { get; set; } = new OutlflowActionDto();
+        /// <summary>
+        /// Only ever measured, never reconstructed - unlike TransferEnergy there is no residual
+        /// fallback for withdraw/pickup/drop, so these stay at 0 on an unpatched engine (see
+        /// WithdrawAction/PickupAction/DropAction).
+        /// </summary>
+        public InflowActionDto Withdraw { get; set; } = new InflowActionDto();
+        public InflowActionDto Pickup { get; set; } = new InflowActionDto();
+        public OutlflowActionDto Drop { get; set; } = new OutlflowActionDto();
         public GenericActionDto AttackController { get; set; } = new GenericActionDto();
         public GenericActionDto RunReaction { get; set; } = new GenericActionDto();
         public GenericActionDto ReverseReaction { get; set; } = new GenericActionDto();
@@ -102,6 +110,9 @@ namespace UserTrackerShared.Models
             ReserveController.Clear();
             Produce.Clear();
             TransferEnergy.Clear();
+            Withdraw.Clear();
+            Pickup.Clear();
+            Drop.Clear();
             AttackController.Clear();
             RunReaction.Clear();
             ReverseReaction.Clear();

@@ -922,10 +922,24 @@ namespace UserTrackerShared.DBClients
 
             creepIntentsCount += actionLog.TransferEnergy.Count;
             creepIntentsCounts["transfer_energy"] = actionLog.TransferEnergy.Count;
-            // Reconstructed from store deltas, not read from the action log - see
-            // TransferEnergyAction and ComputeTransferOutflow. 0 wherever no previous-tick
-            // baseline was available (a creep's first observed tick).
+            // A real amount on a forked engine, reconstructed from store deltas otherwise - see
+            // TransferEnergyAction and ComputeTransferOutflow. 0 wherever neither applied (e.g.
+            // an unpatched server with no previous-tick baseline).
             energyOutflow += actionLog.TransferEnergy.Outflow;
+
+            creepIntentsCount += actionLog.Withdraw.Count;
+            creepIntentsCounts["withdraw"] = actionLog.Withdraw.Count;
+            // Only ever populated on a forked engine - see WithdrawAction. 0 (not an estimate)
+            // otherwise.
+            energyInflow += actionLog.Withdraw.Inflow;
+
+            creepIntentsCount += actionLog.Pickup.Count;
+            creepIntentsCounts["pickup"] = actionLog.Pickup.Count;
+            energyInflow += actionLog.Pickup.Inflow;
+
+            creepIntentsCount += actionLog.Drop.Count;
+            creepIntentsCounts["drop"] = actionLog.Drop.Count;
+            energyOutflow += actionLog.Drop.Outflow;
 
             creepIntentsCount += actionLog.RunReaction.Count;
             creepIntentsCounts["run_reaction"] = actionLog.RunReaction.Count;

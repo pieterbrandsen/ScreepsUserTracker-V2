@@ -405,11 +405,19 @@ namespace UserTrackerShared.Helpers
                 ComputeExtraIntentPower(creep.Body, creepsDtoBodyPart, intentMap);
 
                 var currentEnergy = creep.Store?.energy;
-                if (previousOwnedCreepEnergy != null && creep.Id != null && creep.ActionLog?.TransferEnergy != null
-                    && currentEnergy != null && previousOwnedCreepEnergy.TryGetValue(creep.Id, out var previousEnergy))
+                if (creep.ActionLog?.TransferEnergy != null)
                 {
-                    creep.ActionLog.TransferEnergy.Outflow = ComputeTransferOutflow(
-                        previousEnergy, currentEnergy.Value, creep.ActionLog, creepsDtoBodyPart.Work, intentMap);
+                    if (creep.ActionLog.TransferEnergy.Amount != null)
+                    {
+                        // Forked engine: a real, validated amount - no reconstruction needed.
+                        creep.ActionLog.TransferEnergy.Outflow = creep.ActionLog.TransferEnergy.Amount.Value;
+                    }
+                    else if (previousOwnedCreepEnergy != null && creep.Id != null
+                        && currentEnergy != null && previousOwnedCreepEnergy.TryGetValue(creep.Id, out var previousEnergy))
+                    {
+                        creep.ActionLog.TransferEnergy.Outflow = ComputeTransferOutflow(
+                            previousEnergy, currentEnergy.Value, creep.ActionLog, creepsDtoBodyPart.Work, intentMap);
+                    }
                 }
 
                 ConvertActiongLog(creep.ActionLog ?? new ActionLog(), creepsDto.ActionLog, creepsDtoBodyPart, intentMap, creep._oldFatigue);
@@ -883,11 +891,29 @@ namespace UserTrackerShared.Helpers
             if (actionLog.TransferEnergy != null)
             {
                 // Count is exact (the action log tells us this happened); Outflow is whatever
-                // ComputeTransferOutflow already wrote onto this same object in ConvertCreeps,
-                // 0 if no previous-tick baseline was available. Not read from JSON - see
-                // TransferEnergyAction.
+                // ConvertCreeps already wrote onto this same object - a real Amount on a forked
+                // engine, or ComputeTransferOutflow's reconstruction otherwise (0 if neither
+                // applied, e.g. no previous-tick baseline). See TransferEnergyAction.
                 actionLogDto.TransferEnergy.Count += 1m / ConfigSettingsState.TicksInObject;
                 actionLogDto.TransferEnergy.Outflow += actionLog.TransferEnergy.Outflow / ConfigSettingsState.TicksInObject;
+            }
+            if (actionLog.Withdraw != null)
+            {
+                actionLogDto.Withdraw.Count += 1m / ConfigSettingsState.TicksInObject;
+                if (actionLog.Withdraw.Amount != null)
+                    actionLogDto.Withdraw.Inflow += actionLog.Withdraw.Amount.Value / ConfigSettingsState.TicksInObject;
+            }
+            if (actionLog.Pickup != null)
+            {
+                actionLogDto.Pickup.Count += 1m / ConfigSettingsState.TicksInObject;
+                if (actionLog.Pickup.Amount != null)
+                    actionLogDto.Pickup.Inflow += actionLog.Pickup.Amount.Value / ConfigSettingsState.TicksInObject;
+            }
+            if (actionLog.Drop != null)
+            {
+                actionLogDto.Drop.Count += 1m / ConfigSettingsState.TicksInObject;
+                if (actionLog.Drop.Amount != null)
+                    actionLogDto.Drop.Outflow += actionLog.Drop.Amount.Value / ConfigSettingsState.TicksInObject;
             }
             #endregion
             #region Generic
@@ -1035,6 +1061,12 @@ namespace UserTrackerShared.Helpers
             a.Produce.Count += b.Produce.Count;
             a.TransferEnergy.Count += b.TransferEnergy.Count;
             a.TransferEnergy.Outflow += b.TransferEnergy.Outflow;
+            a.Withdraw.Count += b.Withdraw.Count;
+            a.Withdraw.Inflow += b.Withdraw.Inflow;
+            a.Pickup.Count += b.Pickup.Count;
+            a.Pickup.Inflow += b.Pickup.Inflow;
+            a.Drop.Count += b.Drop.Count;
+            a.Drop.Outflow += b.Drop.Outflow;
             a.AttackController.Count += b.AttackController.Count;
             a.RunReaction.Count += b.RunReaction.Count;
             a.ReverseReaction.Count += b.ReverseReaction.Count;

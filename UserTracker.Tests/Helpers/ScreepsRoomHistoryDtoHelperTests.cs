@@ -157,7 +157,8 @@ public class ScreepsRoomHistoryDtoHelperTests
         Assert.Equal(1m / ticks, actionLogDto.Harvest.Count);
         Assert.Equal(10m / ticks, actionLogDto.Harvest.Inflow);
         Assert.Equal(1m / ticks, actionLogDto.Build.Count);
-        Assert.Equal(3m / ticks, actionLogDto.Build.Outflow);
+        // BUILD_POWER=5: energy cost matches progress rate 1:1, i.e. workCount * 5.
+        Assert.Equal(15m / ticks, actionLogDto.Build.Outflow);
         Assert.Equal(20m / ticks, actionLogDto.Build.Effect);
         Assert.Equal(1m / ticks, actionLogDto.Say.Count);
         Assert.Equal(1m / ticks, actionLogDto.TransferEnergy.Count);
@@ -196,14 +197,15 @@ public class ScreepsRoomHistoryDtoHelperTests
     [Fact]
     public void ComputeTransferOutflow_SubtractsSameTickSpendFirst()
     {
-        // 4 WORK building (spends 4) while the store only drops by 10 net: the transfer is the
-        // remaining 6, not the full 10 - repair/build/upgrade are already accounted elsewhere.
+        // 4 WORK building (spends 4*5=20, BUILD_POWER=5) while the store drops by 30 net: the
+        // transfer is the remaining 10, not the full 30 - repair/build/upgrade are already
+        // accounted elsewhere.
         var actionLog = new ActionLog { TransferEnergy = new TransferEnergyAction(), Build = new Coordinate() };
 
         var outflow = ScreepsRoomHistoryDtoHelper.ComputeTransferOutflow(
-            previousEnergy: 100, currentEnergy: 90, actionLog, workCount: 4, new ScreepsRoomHistoryDtoHelper.IntentMapDto());
+            previousEnergy: 100, currentEnergy: 70, actionLog, workCount: 4, new ScreepsRoomHistoryDtoHelper.IntentMapDto());
 
-        Assert.Equal(6m, outflow);
+        Assert.Equal(10m, outflow);
     }
 
     [Fact]
