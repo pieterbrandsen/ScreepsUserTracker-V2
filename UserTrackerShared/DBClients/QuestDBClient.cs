@@ -1,4 +1,5 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
+using System.Net.Http.Headers;
 using Newtonsoft.Json.Linq;
 using QuestDB;
 using QuestDB.Senders;
@@ -921,6 +922,10 @@ namespace UserTrackerShared.DBClients
 
             creepIntentsCount += actionLog.TransferEnergy.Count;
             creepIntentsCounts["transfer_energy"] = actionLog.TransferEnergy.Count;
+            // Reconstructed from store deltas, not read from the action log - see
+            // TransferEnergyAction and ComputeTransferOutflow. 0 wherever no previous-tick
+            // baseline was available (a creep's first observed tick).
+            energyOutflow += actionLog.TransferEnergy.Outflow;
 
             creepIntentsCount += actionLog.RunReaction.Count;
             creepIntentsCounts["run_reaction"] = actionLog.RunReaction.Count;
@@ -1065,8 +1070,9 @@ namespace UserTrackerShared.DBClients
     {
         private static readonly Serilog.ILogger _logger = Logger.GetLogger(LogCategory.QuestDB);
         private static readonly HttpClient _httpClient = CreateHttpClient();
+        private static readonly HttpClient _resumeHttpClient = CreateHttpClient(TimeSpan.FromMinutes(2));
 
-        private static HttpClient CreateHttpClient()
+        private static HttpClient CreateHttpClient(TimeSpan? timeout = null)
         {
             var handler = new SocketsHttpHandler()
             {
@@ -1078,26 +1084,106 @@ namespace UserTrackerShared.DBClients
 
             return new HttpClient(handler)
             {
-                Timeout = TimeSpan.FromSeconds(10)
+                Timeout = timeout ?? TimeSpan.FromSeconds(10)
             };
         }
 
+        /// <summary>
+        /// Whether a row already exists for this user's season, so <see cref="WriteHistoricalLeaderboardData"/>
+        /// does not duplicate it.
+        ///
+        /// Two bugs lived here together, and either alone hid the other: the request carried no
+        /// Basic Auth, so on a server with QDB_HTTP_USER/PASSWORD set (ours) every call was a 401;
+        /// and the existence check counted newlines in the response body, which is meaningless
+        /// against QuestDB's actual /exec output - one compact line of JSON regardless of whether
+        /// the row was found. `lines.Length > 2` was therefore false unconditionally, auth or not,
+        /// so every season's data was re-uploaded on every run rather than checked for first.
+        /// </summary>
         private static async Task<bool> ContainsHistoricalLeaderboardData(string database, SeasonListItem seasonItem)
         {
             try
             {
-                var sql = $"SELECT 1 FROM {database} WHERE season = '{seasonItem.Season}' and user = '{seasonItem.UserName}' LIMIT 1";
-                var response = await _httpClient.GetAsync($"http://{ConfigSettingsState.QuestDbHost}:9000/exec?query=" + Uri.EscapeDataString(sql));
-                var content = await response.Content.ReadAsStringAsync();
+                var season = seasonItem.Season.Replace("'", "''");
+                var user = seasonItem.UserName.Replace("'", "''");
+                var sql = $"SELECT 1 FROM {database} WHERE season = '{season}' and user = '{user}' LIMIT 1";
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Get,
+                    $"http://{ConfigSettingsState.QuestDbHost}:9000/exec?query=" + Uri.EscapeDataString(sql));
+                if (!string.IsNullOrEmpty(ConfigSettingsState.QuestDbUser))
+                {
+                    var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                        $"{ConfigSettingsState.QuestDbUser}:{ConfigSettingsState.QuestDbPassword}"));
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);
+                }
+                var response = await _httpClient.SendAsync(request);
+                if (!response.IsSuccessStatusCode)
+                {
+                    // Cannot tell whether the row is there. Erring toward "not present" risks a
+                    // duplicate row, recoverable later with a dedup query; erring the other way
+                    // risks silently dropping a season's data forever. The lesser risk wins.
+                    _logger.Warning(
+                        "Could not check for existing leaderboard data for user {User} in season {Season} ({Status})",
+                        seasonItem.UserName, seasonItem.Season, response.StatusCode);
+                    return false;
+                }
 
-                var lines = content.Split('\n');
-                bool exists = lines.Length > 2;
-                return exists;
+                var content = await response.Content.ReadAsStringAsync();
+                var dataset = JObject.Parse(content)["dataset"] as JArray;
+                return dataset != null && dataset.Count > 0;
             }
             catch (Exception ex)
             {
                 _logger.Error(ex, "Error fetching historical leaderboard data for season {Season}", seasonItem.Season);
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// The most recent tick already recorded for this shard in `{ServerName}_room_history`, or
+        /// null if there is none - a fresh server, a fresh shard, or a query that failed. Read-only,
+        /// so any failure here degrades to "nothing to resume from" rather than interrupting sync.
+        /// </summary>
+        public static async Task<long?> GetLastSyncedTick(string shard)
+        {
+            try
+            {
+                var database = $"{ConfigSettingsState.ServerName}_room_history";
+                var sql = $"SELECT max(tick) FROM {database} WHERE shard = '{shard.Replace("'", "''")}'";
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Get,
+                    $"http://{ConfigSettingsState.QuestDbHost}:9000/exec?query=" + Uri.EscapeDataString(sql));
+                // QDB_HTTP_USER/QDB_HTTP_PASSWORD enable Basic Auth on /exec for any server that
+                // sets them (ours does). Without this every call here was a silent 401: caught by
+                // the !IsSuccessStatusCode branch below, logged as "nothing to resume from", and
+                // indistinguishable from a genuinely empty table - which is exactly how a real
+                // credentials problem hid behind the one answer that also means "this is fine".
+                if (!string.IsNullOrEmpty(ConfigSettingsState.QuestDbUser))
+                {
+                    var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                        $"{ConfigSettingsState.QuestDbUser}:{ConfigSettingsState.QuestDbPassword}"));
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);
+                }
+                // This is only the migration path for installations that do not have the small
+                // on-disk cursor yet. A cold max(tick) over a large history table can legitimately
+                // take longer than the normal ten-second API timeout.
+                var response = await _resumeHttpClient.SendAsync(request);
+                if (!response.IsSuccessStatusCode)
+                {
+                    // Most often the table does not exist yet, because nothing has ever synced for
+                    // this server - not a fault, just nothing to resume from.
+                    _logger.Information("No prior sync position for shard {Shard} ({Status})", shard, response.StatusCode);
+                    return null;
+                }
+
+                var content = await response.Content.ReadAsStringAsync();
+                var dataset = JObject.Parse(content)["dataset"] as JArray;
+                var cell = dataset?.Count > 0 ? dataset[0][0] : null;
+                return cell != null && cell.Type != JTokenType.Null ? cell.Value<long>() : (long?)null;
+            }
+            catch (Exception ex)
+            {
+                _logger.Warning(ex, "Could not read the last synced tick for shard {Shard}; resuming from the backward-tick cap instead", shard);
+                return null;
             }
         }
 
