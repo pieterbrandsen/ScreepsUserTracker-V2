@@ -407,7 +407,7 @@ namespace UserTrackerShared.Helpers
                 var currentEnergy = creep.Store?.energy;
                 if (creep.ActionLog?.TransferEnergy != null)
                 {
-                    if (creep.ActionLog.TransferEnergy.Amount != null)
+                    if (creep.ActionLog.TransferEnergy.Amount != null && creep.ActionLog.TransferEnergy.ResourceType == "energy")
                     {
                         // Forked engine: a real, validated amount - no reconstruction needed.
                         creep.ActionLog.TransferEnergy.Outflow = creep.ActionLog.TransferEnergy.Amount.Value;
@@ -415,6 +415,10 @@ namespace UserTrackerShared.Helpers
                     else if (previousOwnedCreepEnergy != null && creep.Id != null
                         && currentEnergy != null && previousOwnedCreepEnergy.TryGetValue(creep.Id, out var previousEnergy))
                     {
+                        // Also covers a forked-engine transfer of a non-energy resource: this
+                        // deltas the creep's own Store.energy specifically, so a mineral/power/
+                        // etc. transfer correctly contributes ~0 rather than being misread as
+                        // energy outflow.
                         creep.ActionLog.TransferEnergy.Outflow = ComputeTransferOutflow(
                             previousEnergy, currentEnergy.Value, creep.ActionLog, creepsDtoBodyPart.Work, intentMap);
                     }
@@ -900,19 +904,22 @@ namespace UserTrackerShared.Helpers
             if (actionLog.Withdraw != null)
             {
                 actionLogDto.Withdraw.Count += 1m / ConfigSettingsState.TicksInObject;
-                if (actionLog.Withdraw.Amount != null)
+                // Withdraw works on any resource; only an energy withdrawal is energy inflow -
+                // there is no fallback estimate here, so a mismatched or missing ResourceType
+                // reads 0 rather than misattributing e.g. a mineral haul as energy.
+                if (actionLog.Withdraw.Amount != null && actionLog.Withdraw.ResourceType == "energy")
                     actionLogDto.Withdraw.Inflow += actionLog.Withdraw.Amount.Value / ConfigSettingsState.TicksInObject;
             }
             if (actionLog.Pickup != null)
             {
                 actionLogDto.Pickup.Count += 1m / ConfigSettingsState.TicksInObject;
-                if (actionLog.Pickup.Amount != null)
+                if (actionLog.Pickup.Amount != null && actionLog.Pickup.ResourceType == "energy")
                     actionLogDto.Pickup.Inflow += actionLog.Pickup.Amount.Value / ConfigSettingsState.TicksInObject;
             }
             if (actionLog.Drop != null)
             {
                 actionLogDto.Drop.Count += 1m / ConfigSettingsState.TicksInObject;
-                if (actionLog.Drop.Amount != null)
+                if (actionLog.Drop.Amount != null && actionLog.Drop.ResourceType == "energy")
                     actionLogDto.Drop.Outflow += actionLog.Drop.Amount.Value / ConfigSettingsState.TicksInObject;
             }
             #endregion

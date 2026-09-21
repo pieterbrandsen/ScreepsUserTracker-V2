@@ -278,6 +278,108 @@ public class ScreepsRoomHistoryDtoHelperTests
 
         Assert.Equal(0m, result.ActionLog.TransferEnergy.Outflow);
     }
+
+    // A forked-engine Amount is real for whichever resource was actually moved - transfer,
+    // withdraw, pickup and drop all work on any resource, not just energy. Only a ResourceType
+    // of "energy" may feed CreepEnergyInflow/Outflow; anything else (or a null forked-engine
+    // ResourceType) must not be misattributed as energy.
+
+    [Fact]
+    public void ConvertCreeps_UsesForkedEngineAmount_ForAnEnergyTransfer()
+    {
+        var creep = MakeOwnedCreep("creep1", energy: 60, actionLog: new ActionLog
+        {
+            TransferEnergy = new TransferEnergyAction { Amount = 40m, ResourceType = "energy" }
+        });
+
+        var result = ScreepsRoomHistoryDtoHelper.ConvertCreeps([creep], new CreepDto());
+
+        Assert.Equal(40m, result.ActionLog.TransferEnergy.Outflow * ConfigSettingsState.TicksInObject);
+    }
+
+    [Fact]
+    public void ConvertCreeps_IgnoresForkedEngineAmount_ForANonEnergyTransfer()
+    {
+        var previous = new Dictionary<string, decimal> { ["creep1"] = 60 };
+        // Store energy is unchanged tick over tick - only a mineral moved, so the store-delta
+        // reconstruction this falls back to correctly reports no energy outflow.
+        var creep = MakeOwnedCreep("creep1", energy: 60, actionLog: new ActionLog
+        {
+            TransferEnergy = new TransferEnergyAction { Amount = 200m, ResourceType = "H" }
+        });
+
+        var result = ScreepsRoomHistoryDtoHelper.ConvertCreeps([creep], new CreepDto(), previous);
+
+        Assert.Equal(0m, result.ActionLog.TransferEnergy.Outflow);
+    }
+
+    [Fact]
+    public void ConvertActiongLog_CountsWithdrawInflow_ForEnergy()
+    {
+        var actionLog = new ActionLog { Withdraw = new WithdrawAction { Amount = 50m, ResourceType = "energy" } };
+        var actionLogDto = new ActionLogDto();
+
+        ScreepsRoomHistoryDtoHelper.ConvertActiongLog(actionLog, actionLogDto, new CountByPartDto(), new ScreepsRoomHistoryDtoHelper.IntentMapDto(), null);
+
+        Assert.Equal(50m, actionLogDto.Withdraw.Inflow * ConfigSettingsState.TicksInObject);
+    }
+
+    [Fact]
+    public void ConvertActiongLog_IgnoresWithdrawInflow_ForANonEnergyResource()
+    {
+        var actionLog = new ActionLog { Withdraw = new WithdrawAction { Amount = 50m, ResourceType = "U" } };
+        var actionLogDto = new ActionLogDto();
+
+        ScreepsRoomHistoryDtoHelper.ConvertActiongLog(actionLog, actionLogDto, new CountByPartDto(), new ScreepsRoomHistoryDtoHelper.IntentMapDto(), null);
+
+        // The count is still exact - only the mineral being read as energy is the bug.
+        Assert.Equal(1m, actionLogDto.Withdraw.Count * ConfigSettingsState.TicksInObject);
+        Assert.Equal(0m, actionLogDto.Withdraw.Inflow);
+    }
+
+    [Fact]
+    public void ConvertActiongLog_CountsPickupInflow_ForEnergy()
+    {
+        var actionLog = new ActionLog { Pickup = new PickupAction { Amount = 30m, ResourceType = "energy" } };
+        var actionLogDto = new ActionLogDto();
+
+        ScreepsRoomHistoryDtoHelper.ConvertActiongLog(actionLog, actionLogDto, new CountByPartDto(), new ScreepsRoomHistoryDtoHelper.IntentMapDto(), null);
+
+        Assert.Equal(30m, actionLogDto.Pickup.Inflow * ConfigSettingsState.TicksInObject);
+    }
+
+    [Fact]
+    public void ConvertActiongLog_IgnoresPickupInflow_ForANonEnergyResource()
+    {
+        var actionLog = new ActionLog { Pickup = new PickupAction { Amount = 30m, ResourceType = "power" } };
+        var actionLogDto = new ActionLogDto();
+
+        ScreepsRoomHistoryDtoHelper.ConvertActiongLog(actionLog, actionLogDto, new CountByPartDto(), new ScreepsRoomHistoryDtoHelper.IntentMapDto(), null);
+
+        Assert.Equal(0m, actionLogDto.Pickup.Inflow);
+    }
+
+    [Fact]
+    public void ConvertActiongLog_CountsDropOutflow_ForEnergy()
+    {
+        var actionLog = new ActionLog { Drop = new DropAction { Amount = 20m, ResourceType = "energy" } };
+        var actionLogDto = new ActionLogDto();
+
+        ScreepsRoomHistoryDtoHelper.ConvertActiongLog(actionLog, actionLogDto, new CountByPartDto(), new ScreepsRoomHistoryDtoHelper.IntentMapDto(), null);
+
+        Assert.Equal(20m, actionLogDto.Drop.Outflow * ConfigSettingsState.TicksInObject);
+    }
+
+    [Fact]
+    public void ConvertActiongLog_IgnoresDropOutflow_ForANonEnergyResource()
+    {
+        var actionLog = new ActionLog { Drop = new DropAction { Amount = 20m, ResourceType = "Z" } };
+        var actionLogDto = new ActionLogDto();
+
+        ScreepsRoomHistoryDtoHelper.ConvertActiongLog(actionLog, actionLogDto, new CountByPartDto(), new ScreepsRoomHistoryDtoHelper.IntentMapDto(), null);
+
+        Assert.Equal(0m, actionLogDto.Drop.Outflow);
+    }
 }
 
 public class ScreepsRoomHistoryDtoHelperStructuresTests
