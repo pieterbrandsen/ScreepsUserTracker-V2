@@ -838,10 +838,16 @@ namespace UserTrackerShared.DBClients
 
             return (creepPartsCount, creepPartsCounts);
         }
-        private static (decimal, Dictionary<string, decimal>, decimal, decimal) GetCreepIntentsCounts(ActionLogDto actionLog)
+        private static (decimal, Dictionary<string, decimal>, decimal, decimal, decimal, decimal) GetCreepIntentsCounts(ActionLogDto actionLog)
         {
             decimal energyInflow = 0;
             decimal energyOutflow = 0;
+            // Withdraw and transfer move energy the room already has between a creep and one of
+            // its own structures (container/storage/terminal/spawn/...) - internal logistics, not
+            // a genuine new source of energy or a genuine consumption of it. Tracked separately so
+            // hauler activity cannot inflate the harvest/repair/build/upgrade/pickup/drop totals.
+            decimal energyWithdrawn = 0;
+            decimal energyTransferred = 0;
             decimal creepIntentsCount = 0;
             var creepIntentsCounts = new Dictionary<string, decimal>()
             {
@@ -924,14 +930,15 @@ namespace UserTrackerShared.DBClients
             creepIntentsCounts["transfer_energy"] = actionLog.TransferEnergy.Count;
             // A real amount on a forked engine, reconstructed from store deltas otherwise - see
             // TransferEnergyAction and ComputeTransferOutflow. 0 wherever neither applied (e.g.
-            // an unpatched server with no previous-tick baseline).
-            energyOutflow += actionLog.TransferEnergy.Outflow;
+            // an unpatched server with no previous-tick baseline). Tracked as withdraw/transfer
+            // "spending", not energy outflow - see the field comment above.
+            energyTransferred += actionLog.TransferEnergy.Outflow;
 
             creepIntentsCount += actionLog.Withdraw.Count;
             creepIntentsCounts["withdraw"] = actionLog.Withdraw.Count;
             // Only ever populated on a forked engine - see WithdrawAction. 0 (not an estimate)
             // otherwise.
-            energyInflow += actionLog.Withdraw.Inflow;
+            energyWithdrawn += actionLog.Withdraw.Inflow;
 
             creepIntentsCount += actionLog.Pickup.Count;
             creepIntentsCounts["pickup"] = actionLog.Pickup.Count;
@@ -954,22 +961,26 @@ namespace UserTrackerShared.DBClients
             creepIntentsCounts["power"] = actionLog.Power.Count;
 
 
-            return (creepIntentsCount, creepIntentsCounts, energyInflow, energyOutflow);
+            return (creepIntentsCount, creepIntentsCounts, energyInflow, energyOutflow, energyWithdrawn, energyTransferred);
         }
-        public static (decimal, Dictionary<string, decimal>, decimal, decimal) GetCreepIntentsCounts(ScreepsRoomHistoryDto history)
+        public static (decimal, Dictionary<string, decimal>, decimal, decimal, decimal, decimal) GetCreepIntentsCounts(ScreepsRoomHistoryDto history)
         {
             decimal creepEnergyInflow = 0;
             decimal creepEnergyOutflow = 0;
+            decimal creepEnergyWithdrawn = 0;
+            decimal creepEnergyTransferred = 0;
             var creepIntentsCounts = new Dictionary<string, decimal>();
             decimal creepIntentsCount = 0;
 
             if (history.Creeps.OwnedCreeps != null)
             {
                 var actionLog = history.Creeps.OwnedCreeps.ActionLog;
-                var (count, counts, energyInflow, energyOutflow) = GetCreepIntentsCounts(actionLog);
+                var (count, counts, energyInflow, energyOutflow, energyWithdrawn, energyTransferred) = GetCreepIntentsCounts(actionLog);
                 creepIntentsCount += count;
                 creepEnergyInflow += energyInflow;
                 creepEnergyOutflow += energyOutflow;
+                creepEnergyWithdrawn += energyWithdrawn;
+                creepEnergyTransferred += energyTransferred;
                 foreach (var kvp in counts)
                 {
                     if (creepIntentsCounts.ContainsKey(kvp.Key))
@@ -979,7 +990,7 @@ namespace UserTrackerShared.DBClients
                 }
             }
 
-            return (creepIntentsCount, creepIntentsCounts, creepEnergyInflow, creepEnergyOutflow);
+            return (creepIntentsCount, creepIntentsCounts, creepEnergyInflow, creepEnergyOutflow, creepEnergyWithdrawn, creepEnergyTransferred);
         }
 
         public static (decimal, Dictionary<string, decimal>) GetStructureStoreCounts(Store store, bool detailed = false)
@@ -1206,7 +1217,7 @@ namespace UserTrackerShared.DBClients
             var (structureCount, placedStructureCounts, structureCounts) = QuestDBDtoHelper.GetStructureCounts(screepsRoomHistory);
             var (creepCount, ownedCreepCount, enemyCreepCount, otherCreepCount, powerCreepCount) = QuestDBDtoHelper.GetCreepCounts(screepsRoomHistory);
             var (ownedCreepPartsCount, ownedCreepPartsCounts) = QuestDBDtoHelper.GetCreepPartsCounts(screepsRoomHistory);
-            var (creepIntentCount, creepIntentCounts, creepEnergyInflow, creepEnergyOutflow) = QuestDBDtoHelper.GetCreepIntentsCounts(screepsRoomHistory);
+            var (creepIntentCount, creepIntentCounts, creepEnergyInflow, creepEnergyOutflow, creepEnergyWithdrawn, creepEnergyTransferred) = QuestDBDtoHelper.GetCreepIntentsCounts(screepsRoomHistory);
             var (ownedRoomCount, reservedRoomCount) = (screepsRoomHistory.Structures.Controller.OwnedUserIdCount, screepsRoomHistory.Structures.Controller.ReservationUserIdCount);
             var (storeTotal, storeTotals) = QuestDBDtoHelper.GetStoreCounts(screepsRoomHistory, ConfigSettingsState.QuestDbDetailedEnabled);
             var controller = screepsRoomHistory.Structures.Controller;
@@ -1228,6 +1239,8 @@ namespace UserTrackerShared.DBClients
                 CreepIntentCounts = creepIntentCounts,
                 CreepEnergyInflow = creepEnergyInflow,
                 CreepEnergyOutflow = creepEnergyOutflow,
+                CreepEnergyWithdrawn = creepEnergyWithdrawn,
+                CreepEnergyTransferred = creepEnergyTransferred,
 
                 OwnedRoomCount = ownedRoomCount,
                 ReservedRoomCount = reservedRoomCount,

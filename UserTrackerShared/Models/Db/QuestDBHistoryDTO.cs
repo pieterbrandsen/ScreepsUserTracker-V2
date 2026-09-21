@@ -22,6 +22,10 @@ namespace UserTrackerShared.Models.Db
         public Dictionary<string, decimal> CreepIntentCounts { get; set; } = [];
         public decimal CreepEnergyInflow { get; set; }
         public decimal CreepEnergyOutflow { get; set; }
+        // Withdraw/transfer: energy moved between a creep and its own structures - hauler
+        // logistics, not new income or real consumption. Kept out of Inflow/Outflow above.
+        public decimal CreepEnergyWithdrawn { get; set; }
+        public decimal CreepEnergyTransferred { get; set; }
 
         public decimal OwnedRoomCount { get; set; }
         public decimal ReservedRoomCount { get; set; }

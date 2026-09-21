@@ -191,7 +191,7 @@ namespace UserTracker.Tests.DBClients
             log.Spawned.Count = 1;
             log.Power.Count = 1;
 
-            var (count, counts, inflow, outflow) = QuestDBDtoHelper.GetCreepIntentsCounts(history);
+            var (count, counts, inflow, outflow, withdrawn, transferred) = QuestDBDtoHelper.GetCreepIntentsCounts(history);
 
             Assert.Equal(counts.Values.Sum(), count);
             Assert.Equal(2, counts["attack"]);
@@ -244,7 +244,7 @@ namespace UserTracker.Tests.DBClients
             log.Spawned.Count = 1;
             log.Power.Count = 1;
 
-            var (_, counts, inflow, outflow) = QuestDBDtoHelper.GetCreepIntentsCounts(history);
+            var (_, counts, inflow, outflow, withdrawn, transferred) = QuestDBDtoHelper.GetCreepIntentsCounts(history);
             var expectedKeys = new[]
             {
                 "attack", "attacked", "ranged_attack", "ranged_mass_attacked",
@@ -381,7 +381,7 @@ namespace UserTracker.Tests.DBClients
             var (_, ownedParts) = QuestDBDtoHelper.GetCreepPartsCounts(dto);
             Assert.Equal(ownedParts, questDto.OwnedCreepPartsCounts);
 
-            var (intentCount, intentCounts, inflow, outflow) = QuestDBDtoHelper.GetCreepIntentsCounts(dto);
+            var (intentCount, intentCounts, inflow, outflow, withdrawn, transferred) = QuestDBDtoHelper.GetCreepIntentsCounts(dto);
             Assert.Equal(intentCount, questDto.CreepIntentCount);
             Assert.Equal(intentCounts, questDto.CreepIntentCounts);
 
@@ -391,6 +391,8 @@ namespace UserTracker.Tests.DBClients
             Assert.Equal(dto.Structures.Controller == null ? null : dto.Structures.Controller.Upgraded, questDto.ControllerPointsPerTick);
             Assert.Equal(0, inflow);
             Assert.Equal(16, outflow);
+            Assert.Equal(withdrawn, questDto.CreepEnergyWithdrawn);
+            Assert.Equal(transferred, questDto.CreepEnergyTransferred);
 
             var (storeTotal, storeTotals) = QuestDBDtoHelper.GetStoreCounts(dto);
             Assert.Equal(storeTotal, questDto.StoreTotal);
@@ -456,9 +458,11 @@ namespace UserTracker.Tests.DBClients
             Assert.Equal(ownedPartsCount, dto.OwnedCreepPartsCount);
             Assert.Equal(ownedParts, dto.OwnedCreepPartsCounts);
 
-            var (intentCount, intents, inflow, outflow) = QuestDBDtoHelper.GetCreepIntentsCounts(history);
+            var (intentCount, intents, inflow, outflow, withdrawn, transferred) = QuestDBDtoHelper.GetCreepIntentsCounts(history);
             Assert.Equal(intentCount, dto.CreepIntentCount);
             Assert.Equal(intents, dto.CreepIntentCounts);
+            Assert.Equal(withdrawn, dto.CreepEnergyWithdrawn);
+            Assert.Equal(transferred, dto.CreepEnergyTransferred);
 
             Assert.Equal(5, dto.ControllerLevel);
             Assert.Equal(100, dto.ControllerProgress);
@@ -566,6 +570,8 @@ namespace UserTracker.Tests.DBClients
             history.Creeps.OwnedCreeps.ActionLog.Harvest.Count = 0.01m;
             history.Creeps.OwnedCreeps.ActionLog.Harvest.Inflow = 0.02m;
             history.Creeps.OwnedCreeps.ActionLog.Repair.Outflow = 0.04m;
+            history.Creeps.OwnedCreeps.ActionLog.Withdraw.Inflow = 0.05m;
+            history.Creeps.OwnedCreeps.ActionLog.TransferEnergy.Outflow = 0.06m;
 
             var dto = QuestDBClientState.GetQuestDBDto(history);
             var fields = CaptureUploadedPoints(() => QuestDBClientWriter.UploadRoomHistoryData(
@@ -577,8 +583,12 @@ namespace UserTracker.Tests.DBClients
             Assert.Equal(0.01, fields["ownedcreepcount"]);
             Assert.Equal(0.03, fields["ownedcreeppartscounts_work"]);
             Assert.Equal(0.01, fields["creepintentcounts_harvest"]);
+            // Withdraw/transfer are hauler logistics, not real income/spend - excluded here and
+            // reported on their own fields instead. See CreepEnergyWithdrawn/Transferred.
             Assert.Equal(0.02, fields["creepenergyinflow"]);
             Assert.Equal(0.04, fields["creepenergyoutflow"]);
+            Assert.Equal(0.05, fields["creepenergywithdrawn"]);
+            Assert.Equal(0.06, fields["creepenergytransferred"]);
         }
 
         [Theory]
