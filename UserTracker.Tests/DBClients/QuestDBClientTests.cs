@@ -572,6 +572,8 @@ namespace UserTracker.Tests.DBClients
             history.Creeps.OwnedCreeps.ActionLog.Repair.Outflow = 0.04m;
             history.Creeps.OwnedCreeps.ActionLog.Withdraw.Inflow = 0.05m;
             history.Creeps.OwnedCreeps.ActionLog.TransferEnergy.Outflow = 0.06m;
+            history.Creeps.OwnedCreeps.ActionLog.Pickup.Inflow = 0.07m;
+            history.Creeps.OwnedCreeps.ActionLog.Drop.Outflow = 0.08m;
 
             var dto = QuestDBClientState.GetQuestDBDto(history);
             var fields = CaptureUploadedPoints(() => QuestDBClientWriter.UploadRoomHistoryData(
@@ -583,12 +585,13 @@ namespace UserTracker.Tests.DBClients
             Assert.Equal(0.01, fields["ownedcreepcount"]);
             Assert.Equal(0.03, fields["ownedcreeppartscounts_work"]);
             Assert.Equal(0.01, fields["creepintentcounts_harvest"]);
-            // Withdraw/transfer are hauler logistics, not real income/spend - excluded here and
-            // reported on their own fields instead. See CreepEnergyWithdrawn/Transferred.
+            // Withdraw/pickup and transfer/drop are hauler logistics (hauling and drop mining),
+            // not real income/spend - excluded here and reported on their own fields instead.
+            // Inflow is harvest only; outflow is repair (build/upgradeController are 0 here).
             Assert.Equal(0.02, fields["creepenergyinflow"]);
             Assert.Equal(0.04, fields["creepenergyoutflow"]);
-            Assert.Equal(0.05, fields["creepenergywithdrawn"]);
-            Assert.Equal(0.06, fields["creepenergytransferred"]);
+            Assert.Equal(0.12, fields["creepenergywithdrawn"]);
+            Assert.Equal(0.14, fields["creepenergytransferred"]);
         }
 
         [Theory]

@@ -842,10 +842,11 @@ namespace UserTrackerShared.DBClients
         {
             decimal energyInflow = 0;
             decimal energyOutflow = 0;
-            // Withdraw and transfer move energy the room already has between a creep and one of
-            // its own structures (container/storage/terminal/spawn/...) - internal logistics, not
-            // a genuine new source of energy or a genuine consumption of it. Tracked separately so
-            // hauler activity cannot inflate the harvest/repair/build/upgrade/pickup/drop totals.
+            // Withdraw/pickup and transfer/drop move energy the room already harvested between a
+            // creep and a structure or a ground pile - internal logistics (hauling, drop mining),
+            // not a genuine new source of energy or a genuine consumption of it. Tracked separately
+            // so that activity cannot inflate the harvest/repair/build/upgrade totals: Inflow is
+            // harvest only, Outflow is repair/build/upgradeController only.
             decimal energyWithdrawn = 0;
             decimal energyTransferred = 0;
             decimal creepIntentsCount = 0;
@@ -942,11 +943,15 @@ namespace UserTrackerShared.DBClients
 
             creepIntentsCount += actionLog.Pickup.Count;
             creepIntentsCounts["pickup"] = actionLog.Pickup.Count;
-            energyInflow += actionLog.Pickup.Inflow;
+            // Grouped with withdraw, not harvest - picking up a room's own drop-mined pile is the
+            // same energy being handled a second time, not new income.
+            energyWithdrawn += actionLog.Pickup.Inflow;
 
             creepIntentsCount += actionLog.Drop.Count;
             creepIntentsCounts["drop"] = actionLog.Drop.Count;
-            energyOutflow += actionLog.Drop.Outflow;
+            // Grouped with transfer, not repair/build/upgrade - dropping mined energy for a hauler
+            // to collect later is logistics, not consumption.
+            energyTransferred += actionLog.Drop.Outflow;
 
             creepIntentsCount += actionLog.RunReaction.Count;
             creepIntentsCounts["run_reaction"] = actionLog.RunReaction.Count;

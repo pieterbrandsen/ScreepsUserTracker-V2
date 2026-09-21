@@ -20,10 +20,13 @@ namespace UserTrackerShared.Models.Db
 
         public decimal CreepIntentCount { get; set; }
         public Dictionary<string, decimal> CreepIntentCounts { get; set; } = [];
+        // Harvest only - the room's genuine new energy income.
         public decimal CreepEnergyInflow { get; set; }
+        // Repair/build/upgradeController only - genuine consumption.
         public decimal CreepEnergyOutflow { get; set; }
-        // Withdraw/transfer: energy moved between a creep and its own structures - hauler
-        // logistics, not new income or real consumption. Kept out of Inflow/Outflow above.
+        // Withdraw+pickup / transfer+drop: energy moved between a creep and its own structures or
+        // a ground pile it (or a teammate) dropped - hauling and drop mining, not new income or
+        // real consumption. Kept out of Inflow/Outflow above.
         public decimal CreepEnergyWithdrawn { get; set; }
         public decimal CreepEnergyTransferred { get; set; }
 
