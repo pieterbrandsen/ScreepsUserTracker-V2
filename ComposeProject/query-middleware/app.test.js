@@ -4,10 +4,14 @@ import {
   applyTeamParams,
   baseQuery,
   buildRunComparisonQuery,
+  buildValuesQuery,
+  planExecuteSource,
+  substitutePart,
   substituteParameters,
   transformData,
   transformRunComparisonData,
 } from './app.js';
+import { planParts } from './rollupSource.js';
 
 function createParams(overrides = {}) {
   return {
@@ -191,4 +195,65 @@ test('pivots comparison rows into one numeric series per run', () => {
       'v1 · run-a · performanceServer': 5,
     },
   ]);
+});
+
+test('queries each part on its own table with sums and weights instead of averages', async () => {
+  const params = applyTeamParams(createParams({ fromTime: '2026-08-01T00:00:00.000Z', toTime: '2026-11-26T00:00:00.000Z' }));
+  const tableInfo = async table => {
+    assert.equal(table, 'mmo_user_history');
+    return {
+      rawMin: new Date('2026-11-12T00:00:00.141Z'),
+      tiers: [{ name: '1h', seconds: 3600, minTime: new Date('2026-08-24T00:00:00.000Z') }],
+    };
+  };
+
+  const plan = await planExecuteSource(params, tableInfo);
+  assert.equal(plan.kind, 'mixed');
+  const [tier, raw] = planParts(plan, 'mmo_user_history', new Date(params.fromTime), new Date(params.toTime))
+    .map(part => substitutePart(baseQuery.query, params, part));
+
+  assert.match(tier, /FROM mmo_user_history_1h\s+WHERE timestamp >= '2026-08-01T00:00:00.000Z' AND timestamp <= '2026-11-11T23:59:59.999Z'/);
+  assert.match(tier, /sum\(structurecount \* samples\) AS s0, sum\(CASE WHEN structurecount IS NULL THEN 0 ELSE samples END\) AS w0/);
+  assert.match(raw, /FROM mmo_user_history\s+WHERE timestamp >= '2026-11-12T00:00:00.000Z' AND timestamp <= '2026-11-26T00:00:00.000Z'/);
+  assert.match(raw, /sum\(structurecount\) AS s0, count\(structurecount\) AS w0/);
+  for (const query of [tier, raw]) {
+    assert.match(query, /AND shard IN \('shard0','shard1'\) AND user IN \('user1'\)/);
+    assert.match(query, /SAMPLE BY 4h\s+ALIGN TO CALENDAR/);
+    assert.doesNotMatch(query, /UNION/);
+  }
+});
+
+test('keeps the raw query unchanged when the table has no tiers or the lookup fails', async () => {
+  const params = applyTeamParams(createParams());
+  const noTiers = await planExecuteSource(params, async () => ({ rawMin: null, tiers: [] }));
+  const failed = await planExecuteSource(params, async () => { throw new Error('QuestDB down'); });
+
+  assert.deepEqual(noTiers, { kind: 'raw' });
+  assert.deepEqual(failed, { kind: 'raw' });
+  assert.match(substituteParameters(baseQuery.query, params), /avg\(structurecount\) AS 'Total'/);
+});
+
+test('rejects an unsafe table name before any tier lookup', async () => {
+  let looked = false;
+  await assert.rejects(
+    planExecuteSource(createParams({ datasource: "mmo; DROP TABLE x" }), async () => { looked = true; }),
+    /Invalid datasource/);
+  assert.equal(looked, false);
+});
+
+test('lists variable values from raw and the coarsest tier together', () => {
+  const query = buildValuesQuery({ datasource: 'mmo', usedDataType: 'room', column: 'room', shards: ['shard0'], users: ['u1', "o'neil"] }, '1d');
+  assert.equal(query,
+    "SELECT value FROM (SELECT DISTINCT room AS value FROM mmo_room_history WHERE shard IN ('shard0') AND user IN ('u1','o''neil') " +
+    "UNION SELECT DISTINCT room AS value FROM mmo_room_history_1d WHERE shard IN ('shard0') AND user IN ('u1','o''neil')) ORDER BY value");
+});
+
+test('lists variable values from raw alone where there are no tiers', () => {
+  assert.equal(buildValuesQuery({ datasource: 'seasonal', usedDataType: 'user', column: 'user', shards: ['shardSeason'] }),
+    "SELECT value FROM (SELECT DISTINCT user AS value FROM seasonal_user_history WHERE shard IN ('shardSeason')) ORDER BY value");
+});
+
+test('refuses a variable column the table type does not have', () => {
+  assert.throws(() => buildValuesQuery({ datasource: 'mmo', usedDataType: 'user', column: 'room' }), /Invalid column/);
+  assert.throws(() => buildValuesQuery({ datasource: 'mmo', usedDataType: 'user', column: 'user; DROP' }), /Invalid column/);
 });

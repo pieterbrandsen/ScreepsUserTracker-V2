@@ -5,6 +5,7 @@ import bodyParser from 'body-parser';
 import http from 'http';
 import https from 'https';
 import pg from 'pg';
+import { createTableInfo, intervalSeconds, mergePartRows, partAggregates, planParts, planSource } from './rollupSource.js';
 
 const { Pool } = pg;
 
@@ -288,7 +289,7 @@ function getRequiredParams(params) {
   return required;
 }
 
-export function substituteParameters(query, params) {
+function validateExecuteParams(params) {
   // These land in identifier positions - a table name and aggregate arguments - where quoting
   // cannot save us, so they must look like identifiers or the request is refused. Everything the
   // caller supplies is otherwise interpolated into SQL as-is, and this endpoint is reachable from
@@ -301,6 +302,47 @@ export function substituteParameters(query, params) {
   if (params.sampleInterval !== undefined) {
     requireSampleInterval(params.sampleInterval);
   }
+}
+
+/**
+ * Where the history the query asks for lives: the raw table while it reaches back to fromTime,
+ * otherwise a rollup tier for the older part (see rollupSource.js). Anything unexpected - no
+ * tiers, an unparseable time, a failed lookup - reads the raw table, exactly as before tiers.
+ */
+export async function planExecuteSource(params, tableInfo) {
+  validateExecuteParams(params);
+  const from = new Date(params.fromTime);
+  const to = new Date(params.toTime);
+  if (Number.isNaN(+from) || Number.isNaN(+to)) return { kind: 'raw' };
+
+  try {
+    const info = await tableInfo(`${params.datasource}_${params.usedDataType}_history`);
+    return planSource({ ...info, from, to, sampleSeconds: intervalSeconds(params.sampleInterval) });
+  } catch (error) {
+    console.error('Rollup lookup failed, reading the raw table:', error.message);
+    return { kind: 'raw' };
+  }
+}
+
+/**
+ * The query for one part of a split plan: the template on that part's table and time range,
+ * returning a sum and a weight per field instead of an average (see mergePartRows).
+ */
+export function substitutePart(query, params, part) {
+  const partParams = { ...params, fromTime: part.from.toISOString(), toTime: part.to.toISOString() };
+  return substituteParameters(
+    query.replaceAll('{{datasource}}_{{usedDataType}}_history', part.table),
+    partParams,
+    (field, i) => {
+      const [sum, weight] = partAggregates(field, part.isTier);
+      return `${sum} AS s${i}, ${weight} AS w${i}`;
+    });
+}
+
+const averageAggregate = (field, i, name) => `avg(${field}) AS '${name}'`;
+
+export function substituteParameters(query, params, dataAggregates = averageAggregate) {
+  validateExecuteParams(params);
 
   let substituted = query;
 
@@ -331,7 +373,7 @@ export function substituteParameters(query, params) {
       const dataFields = value.split(',').map(v => v.trim());
 
       value = dataFields
-        .map((field, i) => `avg(${field}) AS '${escapeSqlString(dataNames[i])}'`)
+        .map((field, i) => dataAggregates(field, i, escapeSqlString(dataNames[i])))
         .join(', ');
     }
 
@@ -475,6 +517,52 @@ async function executeQuery(finalQuery) {
   return questResponse.data?.dataset || questResponse.data || [];
 }
 
+const tableInfo = createTableInfo(executeQuery);
+
+const valueColumns = { global: ['shard'], user: ['shard', 'user'], room: ['shard', 'user', 'room'] };
+
+/**
+ * Distinct values of one key column for a dashboard variable, from the raw table and its
+ * coarsest rollup tier together: raw rows only reach back so far, and a user or room that
+ * stopped appearing before that is still in the tier and still worth selecting.
+ */
+export function buildValuesQuery(params, coarsestTier) {
+  requireIdentifier(params.datasource, 'datasource');
+  if (!valueColumns[params.usedDataType]) throw new Error('Invalid usedDataType');
+  const column = params.column;
+  if (!valueColumns[params.usedDataType].includes(column)) throw new Error('Invalid column');
+
+  const filters = [];
+  if (column !== 'shard' && selectionSize(params.shards) > 0) filters.push(`shard IN (${formatArrayParam(params.shards)})`);
+  if (column === 'room' && selectionSize(params.users) > 0) filters.push(`user IN (${formatArrayParam(params.users)})`);
+  const where = filters.length > 0 ? ` WHERE ${filters.join(' AND ')}` : '';
+
+  const rawTable = `${params.datasource}_${params.usedDataType}_history`;
+  const tables = coarsestTier ? [rawTable, `${rawTable}_${coarsestTier}`] : [rawTable];
+  const union = tables.map(table => `SELECT DISTINCT ${column} AS value FROM ${table}${where}`).join(' UNION ');
+  return `SELECT value FROM (${union}) ORDER BY value`;
+}
+
+app.post('/api/values', async (req, res) => {
+  const params = parseLooseBody(req.body);
+  let finalQuery = '';
+  try {
+    buildValuesQuery(params); // validates every identifier before any table name is built from them
+    const info = await tableInfo(`${params.datasource}_${params.usedDataType}_history`).catch(() => ({ tiers: [] }));
+    const coarsest = info.tiers.filter(t => t.minTime).at(-1);
+    finalQuery = buildValuesQuery(params, coarsest?.name);
+    const rows = await executeQuery(finalQuery);
+    res.json({ executedQuery: finalQuery, data: rows.map(row => ({ value: row[0] })) });
+  } catch (error) {
+    console.error('Values query error:', error.message);
+    res.status(error.response ? error.response.status : 400).json({
+      error: 'Values query failed',
+      message: error.response?.data?.error || error.message,
+      executedQuery: finalQuery,
+    });
+  }
+});
+
 app.get('/api/query', (req, res) => {
   res.json({
     ...baseQuery,
@@ -542,6 +630,20 @@ app.post('/api/execute', async (req, res) => {
         missing: missingParams,
         required: requiredParams,
       });
+    }
+
+    const plan = await planExecuteSource(params, tableInfo);
+    if (plan.kind !== 'raw') {
+      const rawTable = `${params.datasource}_${params.usedDataType}_history`;
+      const parts = planParts(plan, rawTable, new Date(params.fromTime), new Date(params.toTime));
+      const queries = parts.map(part => substitutePart(baseQuery.query, params, part));
+      finalQuery = queries.join(';\n');
+      console.log('\r\n\r\nExecuting split query:', plan.kind, plan.tier.name, queries.map(q => q.length).join('+'), 'chars');
+      const results = await Promise.all(queries.map(executeQuery));
+      const fieldCount = String(params.data).split(',').length;
+      const dataArray = mergePartRows(results, fieldCount);
+      console.log(`Split query executed successfully, returned ${dataArray.length} rows.`);
+      return res.json({ executedQuery: finalQuery, parameters: params, data: transformData(params, dataArray) });
     }
 
     finalQuery = substituteParameters(baseQuery.query, params);
