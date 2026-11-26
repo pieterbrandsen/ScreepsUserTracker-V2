@@ -87,12 +87,11 @@ public static class RollupSql
         $"ALTER TABLE {table} ADD COLUMN {Quote(column)} DOUBLE";
 
     /// <summary>
-    /// Averages [from, to) of <paramref name="source"/> into <paramref name="target"/> per
-    /// <paramref name="period"/>. Raw rows each count as one sample. A rollup row stands for
-    /// `samples` raw windows, so its values are weighted by that - and per column, by only the
-    /// samples where the column was present, which is what avg() does on the raw rows too.
+    /// Averages [from, to) of the raw table <paramref name="source"/> into <paramref name="target"/>
+    /// per <paramref name="period"/>. avg() skips nulls per column, exactly as a query over the raw
+    /// rows would; `samples` counts the raw windows a row stands for, for the drop check.
     /// </summary>
-    public static string Rollup(string source, bool sourceIsRaw, string target, HistoryColumns columns, TimeSpan period, DateTime from, DateTime to)
+    public static string Rollup(string source, string target, HistoryColumns columns, TimeSpan period, DateTime from, DateTime to)
     {
         var targetColumns = new List<string> { HistoryColumns.TimestampColumn };
         targetColumns.AddRange(columns.Keys);
@@ -103,14 +102,8 @@ public static class RollupSql
         var select = new List<string> { Quote(HistoryColumns.TimestampColumn) };
         select.AddRange(columns.Keys.Select(Quote));
         select.Add(columns.TickColumn == null ? "CAST(NULL AS LONG)" : $"min({Quote(columns.TickColumn)})");
-        select.Add(sourceIsRaw ? "count()" : $"sum({Quote(HistoryColumns.SamplesColumn)})");
-        foreach (var value in columns.Values)
-        {
-            var q = Quote(value);
-            select.Add(sourceIsRaw
-                ? $"avg({q})"
-                : $"sum({q} * {Quote(HistoryColumns.SamplesColumn)}) / nullif(sum(CASE WHEN {q} IS NULL THEN 0 ELSE {Quote(HistoryColumns.SamplesColumn)} END), 0)");
-        }
+        select.Add("count()");
+        select.AddRange(columns.Values.Select(value => $"avg({Quote(value)})"));
 
         return $"INSERT INTO {target} ({string.Join(", ", targetColumns.Select(Quote))}) " +
                $"SELECT {string.Join(", ", select)} FROM {source} " +

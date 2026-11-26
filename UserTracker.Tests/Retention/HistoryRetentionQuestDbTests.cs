@@ -51,13 +51,18 @@ public class HistoryRetentionQuestDbTests
             await db.ExecAsync(
                 $"CREATE TABLE {raw} (shard SYMBOL, room SYMBOL, \"user\" SYMBOL, tick LONG, a DOUBLE, b DOUBLE, timestamp TIMESTAMP) " +
                 "TIMESTAMP(timestamp) PARTITION BY DAY WAL DEDUP UPSERT KEYS(timestamp, shard, room, \"user\", tick)", token);
-            // b is null on every third row, so per-column weighting is exercised.
+            // b is null on some rows and unevenly so: most of each day's first four hours, and
+            // never after. Nulls are per column in the real tables (a window can lack creeps but
+            // still have a controller), so an average must ignore them per column, and a tier
+            // that weighted another tier's averages by row count would get these days wrong.
             await db.ExecAsync(
                 $"INSERT INTO {raw} SELECT 'shard0', 'W' || (x % {Rooms}) || 'N1', 'u' || (x % {Rooms}), x * 100, (x * 7) % 17, " +
-                $"CASE WHEN x % 3 = 0 THEN NULL ELSE (x * 11) % 13 END, dateadd('m', ((x - 1) / {Rooms} * 10)::int, {RollupSql.Literal(Start)}) " +
+                $"CASE WHEN ((x - 1) / {Rooms}) % {RowsPerRoomPerDay} < 24 AND x % 5 != 0 THEN CAST(NULL AS DOUBLE) ELSE ((x * 11) % 13)::double END, " +
+                $"dateadd('m', ((x - 1) / {Rooms} * 10)::int, {RollupSql.Literal(Start)}) " +
                 $"FROM long_sequence({Days * Rooms * RowsPerRoomPerDay})", token);
             await WaitApplied(db, raw);
             const long total = Days * Rooms * RowsPerRoomPerDay;
+            Assert.True(await Long(db, $"SELECT count() - count(b) FROM {raw}") > 0, "the test data must contain null b values");
             Assert.Equal(total, await Long(db, $"SELECT count() FROM {raw}"));
 
             var now = new DateTime(2026, 1, 25, 12, 0, 0, DateTimeKind.Utc);
@@ -79,15 +84,19 @@ public class HistoryRetentionQuestDbTests
                 Assert.Equal(total, await Long(db, $"SELECT sum(samples) FROM {raw}_{tier}"));
             }
 
-            // The daily rollup reproduces the raw daily averages, nulls included.
-            var worstA = await Double(db,
-                $"SELECT max(abs(r.a - d.a)) FROM (SELECT timestamp, room, avg(a) a FROM {raw} SAMPLE BY 1d ALIGN TO CALENDAR) r " +
-                $"JOIN {raw}_1d d ON r.timestamp = d.timestamp AND r.room = d.room");
-            var worstB = await Double(db,
-                $"SELECT max(abs(r.b - d.b)) FROM (SELECT timestamp, room, avg(b) b FROM {raw} SAMPLE BY 1d ALIGN TO CALENDAR) r " +
-                $"JOIN {raw}_1d d ON r.timestamp = d.timestamp AND r.room = d.room");
-            Assert.True(worstA < 1e-9, $"a differs by {worstA}");
-            Assert.True(worstB < 1e-9, $"b differs by {worstB}");
+            // Every tier reproduces the raw averages over its period exactly, nulls included.
+            foreach (var tier in tiers)
+            {
+                foreach (var column in new[] { "a", "b" })
+                {
+                    var compared = $"FROM (SELECT timestamp, room, avg({column}) v, count() n FROM {raw} SAMPLE BY {tier} ALIGN TO CALENDAR) r " +
+                                   $"JOIN {raw}_{tier} t ON r.timestamp = t.timestamp AND r.room = t.room";
+                    var worst = await Double(db, $"SELECT max(abs(r.v - t.{column})) {compared}");
+                    Assert.True(worst < 1e-9, $"{tier} {column} differs from raw by {worst}");
+                    Assert.Equal(0, await Long(db, $"SELECT count() {compared} WHERE r.n != t.samples"));
+                }
+            }
+
             Assert.Equal(Days * Rooms, await Long(db, $"SELECT count() FROM {raw}_1d"));
 
             // A column the tracker starts writing later reaches every tier.
@@ -126,8 +135,12 @@ public class HistoryRetentionQuestDbTests
         }
         finally
         {
+            // RETENTION_IT_KEEP=1 leaves the tables in place to inspect a failure.
+            _output.WriteLine($"scratch tables: {server}_*");
+            var keep = Environment.GetEnvironmentVariable("RETENTION_IT_KEEP") == "1";
             foreach (var table in new[] { raw }.Concat(tiers.Select(t => $"{raw}_{t}")).Append($"{server}_rollup_state"))
             {
+                if (keep) break;
                 try { await db.ExecAsync($"DROP TABLE IF EXISTS {table}", token); }
                 catch (Exception ex) { _output.WriteLine($"cleanup of {table} failed: {ex.Message}"); }
             }

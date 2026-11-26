@@ -11,6 +11,12 @@ namespace UserTrackerShared.Retention;
 /// coarser tiers ({table}_1h, {table}_6h, {table}_1d by default) and a day of a tier is dropped
 /// only after the next tier has been verified to account for every one of its rows.
 ///
+/// Every tier is computed from the raw rows, never from another tier. Values are null per column
+/// (a window can lack creeps but still have a controller, and a column added later is null on all
+/// older rows), so an average of averages weighted by row count is not the raw average; one taken
+/// straight from the raw rows is exact. Raw rows are therefore dropped only once every tier holds
+/// the day, and after that a tier's rows never change again.
+///
 /// Work is done a UTC day at a time, oldest first, so a backlog shrinks the disk from the first
 /// cycle: roll a day up, verify it, drop it. Every rollup is an INSERT ... SELECT into a DEDUP
 /// table, so recomputing a day overwrites rather than duplicates, and progress lost on a crash is
@@ -141,7 +147,7 @@ public sealed class HistoryRetentionManager
         var behind = false;
         for (var i = 1; i < levels.Count; i++)
         {
-            behind |= await RollForwardAsync(levels[i - 1], levels[i], now, token);
+            behind |= await RollForwardAsync(levels[0], levels[i], now, token);
         }
 
         for (var i = 0; i < levels.Count - 1; i++)
@@ -153,37 +159,34 @@ public sealed class HistoryRetentionManager
     }
 
     /// <summary>
-    /// Advances <paramref name="target"/> by whole days up to where its source is complete: for
-    /// the raw table, days that ended at least the settle time ago; for a tier, the days that
-    /// tier has finished.
+    /// Advances <paramref name="target"/> by whole days, up to the last raw day that ended at
+    /// least the settle time ago.
     /// </summary>
-    private async Task<bool> RollForwardAsync(Level source, Level target, DateTime now, CancellationToken token)
+    private async Task<bool> RollForwardAsync(Level raw, Level target, DateTime now, CancellationToken token)
     {
-        DateTime sourceComplete;
-        if (source.IsRaw) sourceComplete = FloorDay(now - _settings.Settle);
-        else if (!_doneUntil.TryGetValue(source.Table, out sourceComplete)) return false;
-
+        var rawComplete = FloorDay(now - _settings.Settle);
         if (!_doneUntil.TryGetValue(target.Table, out var done))
         {
-            var first = await MinTimestampAsync(source.Table, token);
+            var first = await MinTimestampAsync(raw.Table, token);
             if (first == null) return false;
             done = FloorDay(first.Value);
         }
 
         var days = 0;
-        while (done < sourceComplete && days < _settings.DaysPerCycle)
+        while (done < rawComplete && days < _settings.DaysPerCycle)
         {
-            await RollupDayAsync(source, target, done, token);
+            await RollupDayAsync(raw, target, done, token);
             done = done.AddDays(1);
             days++;
             await SaveStateAsync(target.Table, done, token);
         }
 
-        return done < sourceComplete;
+        return done < rawComplete;
     }
 
     private async Task RollupDayAsync(Level source, Level target, DateTime day, CancellationToken token)
     {
+        if (!source.IsRaw) throw new InvalidOperationException("Tiers are computed from the raw table only");
         var tier = target.Tier!;
         var sourceColumns = await ReadColumnsAsync(source.Table, token);
         var targetColumns = await ReadColumnsAsync(target.Table, token);
@@ -201,26 +204,32 @@ public sealed class HistoryRetentionManager
         var chunk = TimeSpan.FromHours(Math.Max(_settings.ChunkHours, tier.Period.TotalHours));
         for (var from = day; from < day.AddDays(1); from += chunk)
         {
-            await _db.ExecAsync(RollupSql.Rollup(source.Table, source.IsRaw, target.Table, columns, tier.Period, from, from + chunk), token);
+            await _db.ExecAsync(RollupSql.Rollup(source.Table, target.Table, columns, tier.Period, from, from + chunk), token);
         }
 
-        // The next tier reads these rows, and the drop check counts them: both need them applied.
+        // The drop check counts these rows, so they must be applied before it can run.
         await WaitForWalAsync(target.Table, token);
         _logger.Information("History retention: rolled {Source} {Day:yyyy-MM-dd} into {Target}", source.Table, day, target.Table);
     }
 
     /// <summary>
     /// Drops the days of level <paramref name="index"/> that are past its retention, but only days
-    /// the next tier has rolled up and whose sample counts it matches exactly. A mismatch (rows that
-    /// landed after the rollup) recomputes that day in every later tier and leaves the drop for a
-    /// later cycle.
+    /// whose sample count is matched exactly by the tiers that replace it: every tier for a raw day
+    /// (all of them are computed from it), the next tier for a tier's day. A raw day that does not
+    /// match (rows that landed after it was rolled up) is recomputed in every tier and left for a
+    /// later cycle; a tier's day that does not match is kept, since its raw rows are gone.
     /// </summary>
     private async Task DropExpiredAsync(List<Level> levels, int index, DateTime now, CancellationToken token)
     {
         var level = levels[index];
         if (level.RetentionDays == 0) return;
-        var successor = levels[index + 1];
-        if (!_doneUntil.TryGetValue(successor.Table, out var successorDone)) return;
+        var replacements = level.IsRaw ? levels.Skip(1).ToList() : new List<Level> { levels[index + 1] };
+        var replacedUntil = DateTime.MaxValue;
+        foreach (var replacement in replacements)
+        {
+            if (!_doneUntil.TryGetValue(replacement.Table, out var done)) return;
+            if (done < replacedUntil) replacedUntil = done;
+        }
 
         var cutoff = FloorDay(now).AddDays(-level.RetentionDays);
         var wouldDrop = new List<string>();
@@ -234,16 +243,27 @@ public sealed class HistoryRetentionManager
             }
 
             var end = start.AddDays(1);
-            if (end > cutoff || end > successorDone) continue;
+            if (end > cutoff || end > replacedUntil) continue;
 
             var have = await ScalarLongAsync(RollupSql.SampleCount(level.Table, level.IsRaw, start, end), token);
-            var rolled = await ScalarLongAsync(RollupSql.SampleCount(successor.Table, false, start, end), token);
-            if (have != rolled)
+            var mismatch = false;
+            foreach (var replacement in replacements)
             {
+                var rolled = await ScalarLongAsync(RollupSql.SampleCount(replacement.Table, false, start, end), token);
+                if (rolled == have) continue;
+                mismatch = true;
                 _logger.Warning(
-                    "History retention: {Table} {Day} has {Have} samples but {Successor} accounts for {Rolled}; recomputing the day instead of dropping it",
-                    level.Table, name, have, successor.Table, rolled);
-                await RerollAsync(levels, index, start, token);
+                    "History retention: {Table} {Day} has {Have} samples but {Replacement} accounts for {Rolled}; not dropping it",
+                    level.Table, name, have, replacement.Table, rolled);
+            }
+
+            if (mismatch)
+            {
+                if (level.IsRaw)
+                {
+                    foreach (var replacement in replacements) await RollupDayAsync(level, replacement, start, token);
+                }
+
                 continue;
             }
 
@@ -254,7 +274,8 @@ public sealed class HistoryRetentionManager
             }
 
             await _db.ExecAsync(RollupSql.DropPartition(level.Table, name), token);
-            _logger.Information("History retention: dropped {Table} {Day} ({Samples} samples, verified in {Successor})", level.Table, name, have, successor.Table);
+            _logger.Information("History retention: dropped {Table} {Day} ({Samples} samples, verified in {Replacements})",
+                level.Table, name, have, string.Join(",", replacements.Select(r => r.Table)));
         }
 
         if (wouldDrop.Count > 0)
@@ -262,15 +283,6 @@ public sealed class HistoryRetentionManager
             _logger.Information(
                 "History retention (dry-run): would drop {Count} verified partitions of {Table}, {First} to {Last}",
                 wouldDrop.Count, level.Table, wouldDrop[0], wouldDrop[^1]);
-        }
-    }
-
-    private async Task RerollAsync(List<Level> levels, int index, DateTime day, CancellationToken token)
-    {
-        for (var j = index + 1; j < levels.Count; j++)
-        {
-            if (!_doneUntil.TryGetValue(levels[j].Table, out var done) || done <= day) break;
-            await RollupDayAsync(levels[j - 1], levels[j], day, token);
         }
     }
 

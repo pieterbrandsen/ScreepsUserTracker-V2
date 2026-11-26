@@ -5,9 +5,9 @@ using UserTrackerShared.Helpers;
 namespace UserTrackerShared.Retention;
 
 /// <summary>
-/// One rollup tier: rows averaged over <see cref="Period"/>, kept for <see cref="RetentionDays"/>
-/// days (0 = forever). Tiers are ordered by period and each one is built from the tier before it,
-/// so a tier's source must still exist when the tier is computed.
+/// One rollup tier: raw rows averaged over <see cref="Period"/>, kept for
+/// <see cref="RetentionDays"/> days (0 = forever). Tiers are ordered by period; each is computed
+/// from the raw rows, and each one's days are dropped only once the next, coarser tier holds them.
 /// </summary>
 public sealed record RollupTier(string Name, TimeSpan Period, int RetentionDays)
 {
@@ -101,8 +101,8 @@ public sealed class HistoryRetentionSettings
 
     /// <summary>
     /// The rules that make day-at-a-time processing and partition drops safe: every period divides
-    /// a day, tiers get coarser, every tier outlives the one it is built from (so a tier is never
-    /// dropped before the next one has read it), and the last tier is kept forever.
+    /// a day, tiers get coarser, every tier outlives the finer one it replaces (so a day always
+    /// survives in at least one table), and the last tier is kept forever.
     /// </summary>
     public void Validate()
     {

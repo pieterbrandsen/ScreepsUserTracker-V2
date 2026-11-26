@@ -36,23 +36,23 @@ public class RollupSqlTests
     }
 
     [Fact]
-    public void RawRollup_AveragesAndCountsRows()
+    public void Rollup_AveragesRawRowsAndCountsThem()
     {
-        var sql = RollupSql.Rollup("mmo_room_history", true, "mmo_room_history_1h", Columns, TimeSpan.FromHours(1), From, From.AddHours(6));
+        var sql = RollupSql.Rollup("mmo_room_history", "mmo_room_history_1h", Columns, TimeSpan.FromHours(1), From, From.AddHours(6));
 
         Assert.StartsWith("INSERT INTO mmo_room_history_1h (\"timestamp\", \"shard\", \"room\", \"user\", \"tick\", \"samples\", \"creepcount\", \"ownedroomcount\") SELECT", sql);
-        Assert.Contains("min(\"tick\"), count(), avg(\"creepcount\"), avg(\"ownedroomcount\")", sql);
+        Assert.Contains("min(\"tick\"), count(), avg(\"creepcount\"), avg(\"ownedroomcount\") FROM mmo_room_history", sql);
         Assert.Contains("\"timestamp\" >= '2026-11-20T00:00:00.000000Z' AND \"timestamp\" < '2026-11-20T06:00:00.000000Z'", sql);
         Assert.EndsWith("SAMPLE BY 1h ALIGN TO CALENDAR", sql);
     }
 
     [Fact]
-    public void TierRollup_WeightsBySamplesPresentPerColumn()
+    public void CoarserTiers_AreAlsoComputedFromRawRows()
     {
-        var sql = RollupSql.Rollup("mmo_room_history_1h", false, "mmo_room_history_6h", Columns, TimeSpan.FromHours(6), From, From.AddDays(1));
+        var sql = RollupSql.Rollup("mmo_room_history", "mmo_room_history_6h", Columns, TimeSpan.FromHours(6), From, From.AddDays(1));
 
-        Assert.Contains("sum(\"samples\")", sql);
-        Assert.Contains("sum(\"creepcount\" * \"samples\") / nullif(sum(CASE WHEN \"creepcount\" IS NULL THEN 0 ELSE \"samples\" END), 0)", sql);
+        Assert.Contains("FROM mmo_room_history WHERE", sql);
+        Assert.DoesNotContain("sum(\"samples\")", sql);
         Assert.EndsWith("SAMPLE BY 6h ALIGN TO CALENDAR", sql);
     }
 
