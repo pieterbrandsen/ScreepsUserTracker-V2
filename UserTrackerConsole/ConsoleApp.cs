@@ -1,4 +1,5 @@
 using UserTrackerShared.DBClients;
+using UserTrackerShared.Retention;
 using UserTrackerShared.States;
 using UserTrackerShared.Utilities;
 
@@ -11,6 +12,7 @@ internal sealed class ConsoleApp
         try
         {
             await InitializeAsync();
+            HistoryRetentionManager.StartIfEnabled(token);
             await GameState.InitAsync();
             await WaitForShutdownAsync(token);
             return 0;
