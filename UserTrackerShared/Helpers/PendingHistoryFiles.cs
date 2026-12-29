@@ -65,6 +65,27 @@ namespace UserTrackerShared.Helpers
             return _pending.TryAdd((room, file), 0);
         }
 
+        /// <summary>
+        /// The server said this file is not written yet, rather than leaving it to be guessed from
+        /// a 500. Queued whatever this room has produced before: a server that can distinguish the
+        /// cases is not guessing, so the "was it live a file ago?" filter above would only throw
+        /// away an answer it gave us. Returns whether it was queued.
+        /// </summary>
+        public bool Queue(string room, long file)
+        {
+            return _pending.TryAdd((room, file), 0);
+        }
+
+        /// <summary>
+        /// The server said this file will never exist - a room that simply went quiet. Forgotten
+        /// without counting as a loss, so the error the caller logs on giving up keeps meaning
+        /// something.
+        /// </summary>
+        public void Dropped(string room, long file)
+        {
+            _pending.TryRemove((room, file), out _);
+        }
+
         /// <summary>Files worth another attempt now: older than the file being read, oldest first.</summary>
         public IReadOnlyList<(string Room, long File)> Due(long beforeFile)
         {

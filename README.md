@@ -22,6 +22,21 @@ When `WRITE_HISTORY_FILES` is enabled, raw room history is retained under `OBJEC
 
 QuestDB history and tracker-performance rows receive `run_id`, `run_version`, and tick data only while run history is enabled. Grafana's **Performance Run Comparison** dashboard can select multiple runs and plots them against the numeric game tick rather than wall-clock time. The dashboard groups the same metrics as the MMO data dashboard into collapsible rows, and its **From tick** and **To tick** window follows the selected runs, defaulting to the lowest and highest tick recorded for them; type a value into either to zoom in. Existing rows collected before this option was enabled have no run ID and are not shown in that dashboard.
 
+To remove unwanted completed runs from the performance server, run the interactive cleanup tool from `ComposeProject`:
+
+```bash
+./delete-perf-runs.py
+```
+
+It lists runs from both QuestDB and `objects/pandaserverperf/Runs`; enter their list numbers or IDs. It refuses to remove the active run and asks for confirmation. IDs can also be supplied directly, with `--dry-run` available for checking a selection first:
+
+```bash
+./delete-perf-runs.py --dry-run 094009182026 092309182026
+./delete-perf-runs.py 094009182026 092309182026
+```
+
+QuestDB does not support row-level `DELETE`. The tool clears `run_id` and `run_version` in all four performance-server tables, which removes the selected runs from Grafana while retaining their rows as unlabelled historical data. It permanently deletes the matching raw run folders unless `--keep-files` is passed. HTTP credentials are read from `QUESTDB_HTTP_USER`/`QUESTDB_HTTP_PASSWORD`, the Compose admin variables, or `ComposeProject/.env`.
+
 ## History windows
 
 `TICKS_IN_FILE` must match the number of ticks in each history file produced by the server. It controls the history request step and sync boundary. `TICKS_IN_OBJECT` controls the number of ticks averaged into each room, user, and global row.

@@ -73,7 +73,8 @@ public class ShardStateManagerTests : IDisposable
                 Assert.InRange(timestamp, data.TimeStamp - 60_000, data.TimeStamp);
                 userRows.Add((tick, data));
             },
-            GlobalHistoryWriter = (_, tick, timestamp, data, _) => globalRows.Add((tick, data))
+            GlobalHistoryWriter = (_, tick, timestamp, data, _) => globalRows.Add((tick, data)),
+            SyncCursorWriter = (_, _) => { }
         };
     }
 
@@ -177,6 +178,19 @@ public class ShardStateManagerTests : IDisposable
         Assert.Equal((500 - firstTick) / window * 2, roomRows.Count);
     }
 
+    [Fact]
+    public async Task Sync_PersistsTheNextFileAsItsRestartCursor()
+    {
+        var shard = CreateShard(100, 100);
+        var cursors = new List<long>();
+        shard.SyncCursorWriter = (_, tick) => cursors.Add(tick);
+        shard.Time = 800;
+
+        await shard.StartSync();
+
+        Assert.Equal([300], cursors);
+    }
+
     [Theory]
     [InlineData(20, 659, 140)]
     [InlineData(25, 699, 175)]
@@ -188,6 +202,84 @@ public class ShardStateManagerTests : IDisposable
         var shard = CreateShard(file, file);
         shard.Time = time;
         Assert.Equal(expected, shard.GetSyncTime());
+    }
+
+    [Fact]
+    public async Task Sync_ResumesFromTheDatabaseWhenItIsMoreRecentThanTheCap()
+    {
+        var shard = CreateShard(100, 100);
+        ConfigSettingsState.PullBackwardsTickAmount = 300;
+        shard.LastSyncedTickReader = _ => Task.FromResult<long?>(350);
+        shard.Time = 1000;
+        await shard.StartSync();
+
+        // cap alone would be 500 - 300 = 200; the database's 350 is closer to now and is honoured.
+        Assert.Equal(300, requests.Min(r => r.Tick));
+    }
+
+    [Fact]
+    public async Task Sync_ClampsTheDatabaseToTheCapWhenItIsOlder()
+    {
+        var shard = CreateShard(100, 100);
+        ConfigSettingsState.PullBackwardsTickAmount = 300;
+        shard.LastSyncedTickReader = _ => Task.FromResult<long?>(50);
+        shard.Time = 1000;
+        await shard.StartSync();
+
+        // A tracker down for a long time resumes at the cap, not at whatever ancient tick the
+        // database remembers - 350 apart is a rounding error against "down for a month".
+        Assert.Equal(200, requests.Min(r => r.Tick));
+    }
+
+    [Fact]
+    public async Task Sync_FallsBackToTheCapWhenTheDatabaseHasNothing()
+    {
+        var shard = CreateShard(100, 100);
+        ConfigSettingsState.PullBackwardsTickAmount = 300;
+        shard.LastSyncedTickReader = _ => Task.FromResult<long?>(null);
+        shard.Time = 1000;
+        await shard.StartSync();
+
+        Assert.Equal(200, requests.Min(r => r.Tick));
+    }
+
+    [Fact]
+    public async Task Sync_IgnoresADatabaseTickThatIsNotBeforeTheLiveClock()
+    {
+        // The perf server reuses the shard name "shard" for every benchmark. A database tick at or
+        // after the live clock is data from a different, earlier run under that name, not a resume
+        // point for this one - trusting it would park the cursor where the live clock never reaches.
+        var shard = CreateShard(100, 100);
+        ConfigSettingsState.PullBackwardsTickAmount = 300;
+        shard.LastSyncedTickReader = _ => Task.FromResult<long?>(500);
+        shard.Time = 1000;
+        await shard.StartSync();
+
+        Assert.Equal(200, requests.Min(r => r.Tick));
+    }
+
+    [Fact]
+    public async Task Sync_ConsultsTheDatabaseOnlyOnTheFirstSyncOfTheProcess()
+    {
+        var shard = CreateShard(100, 100);
+        ConfigSettingsState.PullBackwardsTickAmount = 1000;
+        var readerCalls = 0;
+        shard.LastSyncedTickReader = _ => { readerCalls++; return Task.FromResult<long?>(150); };
+
+        shard.ObserveServerTime(700);
+        await shard.StartSync();
+        Assert.Equal(1, readerCalls);
+        Assert.Equal(100, requests.Min(r => r.Tick)); // resumed from the database, aligned to 100
+
+        // A world reset also sets LastSyncTime to null, but must not re-consult the database: it
+        // means the live clock just moved backwards, so a database tick from before the reset is
+        // not a resume point for the world on the other side of it.
+        shard.ObserveServerTime(50);
+        shard.ObserveServerTime(700);
+        await shard.StartSync();
+
+        Assert.Equal(1, readerCalls);
+        Assert.Equal(0, requests.Min(r => r.Tick)); // fell back to the plain cap, not the database
     }
 
     [Fact]

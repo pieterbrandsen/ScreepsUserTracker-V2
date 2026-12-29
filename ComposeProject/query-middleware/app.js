@@ -98,12 +98,13 @@ ORDER BY tick`,
     'users',
     'rooms',
     'fromTick',
-    'toTick'
+    'toTick',
+    'smoothTicks'
   ],
-  optionalParams: ['fromTick', 'toTick'],
+  optionalParams: ['fromTick', 'toTick', 'smoothTicks'],
 };
 
-function parseLooseBody(bodyText) {
+export function parseLooseBody(bodyText) {
   if (!bodyText || typeof bodyText !== 'string') return {};
 
   try {
@@ -122,35 +123,19 @@ function parseLooseBody(bodyText) {
   }
 
   try {
-    // "shards": shard -> "shards": ["shard"]
-    normalized = normalized.replace(
-      /"shards"\s*:\s*([A-Za-z0-9_.\-]+)(\s*[,}])/g,
-      (_, value, end) => `"shards": ["${value}"]${end}`
-    );
-
-    // "shards": {shard1,shard2} -> "shards": ["shard1","shard2"]
-    normalized = normalized.replace(
-      /"shards"\s*:\s*\{([^{}]*)\}/gs,
-      (_, inner) => `"shards": [${quoteListItems(inner)}]`
-    );
-
-    // "users": {a,b,c} -> "users": ["a","b","c"]
-    normalized = normalized.replace(
-      /"users"\s*:\s*\{([^{}]*)\}/gs,
-      (_, inner) => `"users": [${quoteListItems(inner)}]`
-    );
-
-    // "rooms": {E1N1,E2N2} -> "rooms": ["E1N1","E2N2"]
-    normalized = normalized.replace(
-      /"rooms"\s*:\s*\{([^{}]*)\}/gs,
-      (_, inner) => `"rooms": [${quoteListItems(inner)}]`
-    );
-
-    // "runs": {run-a,run-b} -> "runs": ["run-a","run-b"]
-    normalized = normalized.replace(
-      /"runs"\s*:\s*\{([^{}]*)\}/gs,
-      (_, inner) => `"runs": [${quoteListItems(inner)}]`
-    );
+    // Grafana writes a multi-value variable as {a,b}, but bare when exactly one value is selected.
+    // A bare value is only valid JSON when it happens to be a number, so a run id starting before
+    // 10:00 ("094009182026") or any room name ("W5N8") has to be quoted here or the body is lost.
+    for (const key of ['shards', 'users', 'rooms', 'runs']) {
+      normalized = normalized.replace(
+        new RegExp(`"${key}"\\s*:\\s*\\{([^{}]*)\\}`, 'gs'),
+        (_, inner) => `"${key}": [${quoteListItems(inner)}]`
+      );
+      normalized = normalized.replace(
+        new RegExp(`"${key}"\\s*:\\s*([A-Za-z0-9_.\\-]+)(\\s*[,}])`, 'g'),
+        (_, value, end) => `"${key}": ["${value}"]${end}`
+      );
+    }
 
     normalized = normalized.replace(/,(\s*[\]}])/g, '$1');
 
@@ -483,20 +468,111 @@ export function transformData(params, dataArray) {
   return dataList;
 }
 
-export function transformRunComparisonData(dataArray) {
-  const rowsByTick = new Map();
-  for (const entry of dataArray) {
-    const tick = Number(entry[0]);
-    const runId = String(entry[1] || 'unknown-run');
-    const version = String(entry[2] || '');
-    const metric = entry.slice(3, -1).filter(value => value !== null && value !== '').join(' ');
-    const value = entry.at(-1);
-    const series = [version, runId, metric].filter(Boolean).join(' · ');
-    const row = rowsByTick.get(tick) || { tick };
-    row[series] = value;
-    rowsByTick.set(tick, row);
+// A run id is HHmmMMDDYYYY, so it already carries the start time; rendering it as a date is the
+// same information in a form a legend can be read at a glance.
+const runIdTimestampPattern = /^(\d{2})(\d{2})(\d{2})(\d{2})\d{4}$/;
+
+export function formatRunStart(runId) {
+  const match = runIdTimestampPattern.exec(runId);
+  if (!match) {
+    return runId;
   }
+
+  const [, hour, minute, month, day] = match;
+  return `${month}-${day} ${hour}:${minute}`;
+}
+
+export function transformRunComparisonData(dataArray) {
+  const parsed = [];
+  let metricWidth = 0;
+
+  for (const entry of dataArray) {
+    const metricParts = entry.slice(3, -1).map(part => (part === null ? '' : String(part)));
+    if (metricParts.length > metricWidth) {
+      metricWidth = metricParts.length;
+    }
+
+    parsed.push({
+      tick: Number(entry[0]),
+      runId: String(entry[1] || 'unknown-run'),
+      version: String(entry[2] || ''),
+      metricParts,
+      value: entry.at(-1),
+    });
+  }
+
+  // A metric column holding the same value on every row cannot tell two series apart, so it is
+  // only noise in the legend. One shard, one user, and it disappears; add a second and it returns.
+  const discriminating = [];
+  for (let column = 0; column < metricWidth; column++) {
+    const seen = new Set();
+    for (const row of parsed) {
+      seen.add(row.metricParts[column] || '');
+    }
+    discriminating.push(seen.size > 1);
+  }
+
+  const rowsByTick = new Map();
+  for (const row of parsed) {
+    const parts = [row.version, formatRunStart(row.runId)];
+    for (let column = 0; column < metricWidth; column++) {
+      if (discriminating[column] && row.metricParts[column]) {
+        parts.push(row.metricParts[column]);
+      }
+    }
+
+    const series = parts.filter(Boolean).join(' · ') || row.runId;
+    const existing = rowsByTick.get(row.tick) || { tick: row.tick };
+    existing[series] = row.value;
+    rowsByTick.set(row.tick, existing);
+  }
+
   return [...rowsByTick.values()].sort((left, right) => left.tick - right.tick);
+}
+
+// A centred moving average over a window measured in ticks, not rows, so the same setting means the
+// same thing whatever the run's sample interval. Centred rather than trailing so a curve is smoothed
+// in place instead of shifted later by half the window, which would misplace milestones.
+// Each series is averaged only over its own samples: a run that ended earlier is not dragged towards
+// zero by ticks it never reached, and keeps exactly the ticks it had.
+export function smoothRunComparisonData(rows, windowTicks) {
+  if (!windowTicks) {
+    return rows;
+  }
+
+  const half = windowTicks / 2;
+  const samplesBySeries = new Map();
+  for (const row of rows) {
+    for (const [series, value] of Object.entries(row)) {
+      if (series === 'tick' || typeof value !== 'number' || !Number.isFinite(value)) {
+        continue;
+      }
+      if (!samplesBySeries.has(series)) {
+        samplesBySeries.set(series, []);
+      }
+      samplesBySeries.get(series).push({ tick: row.tick, value });
+    }
+  }
+
+  const smoothedByTick = new Map(rows.map(row => [row.tick, { ...row }]));
+  for (const [series, samples] of samplesBySeries) {
+    let start = 0;
+    let end = 0;
+    let sum = 0;
+    for (const sample of samples) {
+      while (end < samples.length && samples[end].tick <= sample.tick + half) {
+        sum += samples[end].value;
+        end++;
+      }
+      while (samples[start].tick < sample.tick - half) {
+        sum -= samples[start].value;
+        start++;
+      }
+      smoothedByTick.get(sample.tick)[series] = sum / (end - start);
+    }
+  }
+
+  return rows.map(row => smoothedByTick.get(row.tick));
 }
 
 async function executeQuery(finalQuery) {
@@ -591,12 +667,14 @@ app.post('/api/run-comparison', async (req, res) => {
       return res.status(400).json({ error: 'Missing required parameters', missing: missingParams, required: requiredParams });
     }
 
+    // Blank or 0 leaves the data raw, so the dashboard's default changes nothing.
+    const smoothTicks = parseOptionalTick(params.smoothTicks, 'smoothTicks');
     finalQuery = buildRunComparisonQuery(params);
     const dataArray = await executeQuery(finalQuery);
     return res.json({
       executedQuery: finalQuery.trim(),
       parameters: params,
-      data: transformRunComparisonData(dataArray)
+      data: smoothRunComparisonData(transformRunComparisonData(dataArray), smoothTicks)
     });
   } catch (error) {
     console.error('Run comparison query error:', error.message);

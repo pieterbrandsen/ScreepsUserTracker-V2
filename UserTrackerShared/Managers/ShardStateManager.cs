@@ -451,6 +451,7 @@ namespace UserTrackerShared.Managers
                         Shard = Name,
                         RunId = run.RunId,
                         RunVersion = run.Version,
+                        RunProfile = run.Profile,
                         Tick = i,
                         TicksBehind = ticksBehind,
                         TimeTakenMs = totalMilliseconds,

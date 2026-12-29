@@ -3,10 +3,13 @@ import test from 'node:test';
 import {
   applyTeamParams,
   baseQuery,
-  buildRunComparisonQuery,
   buildValuesQuery,
   planExecuteSource,
   substitutePart,
+  buildRunComparisonQuery,
+  formatRunStart,
+  parseLooseBody,
+  smoothRunComparisonData,
   substituteParameters,
   transformData,
   transformRunComparisonData,
@@ -165,6 +168,39 @@ test('rejects a reversed tick range', () => {
   }), /Invalid tick range/);
 });
 
+test('quotes a single bare value for every list parameter', () => {
+  const parsed = parseLooseBody([
+    '{',
+    '  "datasource": "pandaserverperf",',
+    '  "runs": 094009182026,',
+    '  "shards": shard,',
+    '  "users": W5N8,',
+    '  "rooms": W5N8,',
+    '  "toTick": ""',
+    '}',
+  ].join('\n'));
+
+  assert.deepEqual(parsed.runs, ['094009182026']);
+  assert.deepEqual(parsed.shards, ['shard']);
+  assert.deepEqual(parsed.users, ['W5N8']);
+  assert.deepEqual(parsed.rooms, ['W5N8']);
+  assert.equal(parsed.datasource, 'pandaserverperf');
+});
+
+test('still expands the multi-value glob form', () => {
+  const parsed = parseLooseBody('{"runs": {094009182026,092309182026}, "users": {a,b}}');
+
+  assert.deepEqual(parsed.runs, ['094009182026', '092309182026']);
+  assert.deepEqual(parsed.users, ['a', 'b']);
+});
+
+test('leaves a body that is already valid JSON alone', () => {
+  const parsed = parseLooseBody('{"runs": ["a"], "shards": ["shard"], "fromTick": "5"}');
+
+  assert.deepEqual(parsed.runs, ['a']);
+  assert.equal(parsed.fromTick, '5');
+});
+
 test('rejects unsafe table and field identifiers in run comparisons', () => {
   assert.throws(() => buildRunComparisonQuery({
     datasource: 'performance; drop table x',
@@ -184,16 +220,69 @@ test('pivots comparison rows into one numeric series per run', () => {
     [200, 'run-a', 'v1', 'performanceServer', 5],
   ]);
 
+  // Every row shares the one shard, so naming it in each series would tell them apart no better.
   assert.deepEqual(data, [
-    {
-      tick: 100,
-      'v1 · run-a · performanceServer': 3,
-      'v2 · run-b · performanceServer': 4,
-    },
-    {
-      tick: 200,
-      'v1 · run-a · performanceServer': 5,
-    },
+    { tick: 100, 'v1 · run-a': 3, 'v2 · run-b': 4 },
+    { tick: 200, 'v1 · run-a': 5 },
+  ]);
+});
+
+test('keeps a metric column that actually separates the series', () => {
+  const data = transformRunComparisonData([
+    [100, 'run-a', 'v1', 'shard0', 3],
+    [100, 'run-a', 'v1', 'shard1', 4],
+  ]);
+
+  assert.deepEqual(data, [
+    { tick: 100, 'v1 · run-a · shard0': 3, 'v1 · run-a · shard1': 4 },
+  ]);
+});
+
+test('reads the start time out of a HHmmMMDDYYYY run id', () => {
+  assert.equal(formatRunStart('072909182026'), '09-18 07:29');
+  assert.equal(formatRunStart('203209172026'), '09-17 20:32');
+});
+
+test('leaves a run id it cannot parse alone', () => {
+  assert.equal(formatRunStart('run-20260917T184753150Z-7b44e7f4'), 'run-20260917T184753150Z-7b44e7f4');
+  assert.equal(formatRunStart('unknown-run'), 'unknown-run');
+});
+
+test('leaves comparison data raw without a smoothing window', () => {
+  const rows = [{ tick: 10, a: 1 }, { tick: 20, a: 5 }];
+  assert.equal(smoothRunComparisonData(rows, undefined), rows);
+  assert.equal(smoothRunComparisonData(rows, 0), rows);
+});
+
+test('averages each series over a centred window measured in ticks', () => {
+  const data = smoothRunComparisonData([
+    { tick: 10, a: 0 },
+    { tick: 20, a: 6 },
+    { tick: 30, a: 3 },
+    { tick: 40, a: 9 },
+  ], 20);
+
+  // A 20-tick window reaches 10 ticks either side, so each point sees its neighbours and no further.
+  assert.deepEqual(data, [
+    { tick: 10, a: 3 },
+    { tick: 20, a: 3 },
+    { tick: 30, a: 6 },
+    { tick: 40, a: 6 },
+  ]);
+});
+
+test('smooths a series only over the ticks it has', () => {
+  const data = smoothRunComparisonData([
+    { tick: 10, a: 2, b: 4 },
+    { tick: 20, a: 4, b: 8 },
+    { tick: 30, a: 6 },
+  ], 1000);
+
+  // b stopped at tick 20: it is not invented at 30, and a's tail does not dilute it.
+  assert.deepEqual(data, [
+    { tick: 10, a: 4, b: 6 },
+    { tick: 20, a: 4, b: 6 },
+    { tick: 30, a: 4 },
   ]);
 });
 

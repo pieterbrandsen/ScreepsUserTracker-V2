@@ -12,6 +12,8 @@ public sealed class RunHistoryManagerTests : IDisposable
     private readonly int _previousResetThreshold = ConfigSettingsState.RunResetTickThreshold;
     private readonly bool _previousEnabled = ConfigSettingsState.RunHistoryEnabled;
     private readonly string _previousVersion = ConfigSettingsState.RunVersion;
+    private readonly string _previousProfileFile = ConfigSettingsState.RunProfileFile;
+    private string ProfileFile => Path.Combine(_tempRoot, "run-profile.txt");
 
     public RunHistoryManagerTests()
     {
@@ -22,6 +24,7 @@ public sealed class RunHistoryManagerTests : IDisposable
         ConfigSettingsState.RunResetTickThreshold = 100;
         ConfigSettingsState.RunHistoryKeep = 0;
         ConfigSettingsState.RunVersion = "commit-abc123";
+        ConfigSettingsState.RunProfileFile = ProfileFile;
         RunHistoryManager.ResetForTesting();
         RunHistoryManager.UtcNowProvider = () => new DateTime(2026, 9, 17, 12, 34, 56, DateTimeKind.Utc);
     }
@@ -71,6 +74,68 @@ public sealed class RunHistoryManagerTests : IDisposable
         Assert.Equal(200, restored.Run.LastObservedTick);
     }
 
+    [Fact]
+    public void ObserveTick_TagsTheRunWithTheProfileTheRunnerWrote()
+    {
+        File.WriteAllText(ProfileFile, "m4-economy-stage\n");
+
+        var started = RunHistoryManager.ObserveTick("performanceServer", 10);
+
+        Assert.Equal("m4-economy-stage", started.Run.Profile);
+        Assert.Equal("m4-economy-stage", RunHistoryManager.GetCurrent("performanceServer").Profile);
+        var manifest = JsonConvert.DeserializeObject<RunHistoryInfo>(
+            File.ReadAllText(Path.Combine(_tempRoot, "Runs", started.Run.RunId, "run.json")));
+        Assert.Equal("m4-economy-stage", manifest!.Profile);
+    }
+
+    [Fact]
+    public void ObserveTick_LeavesTheRunUnlabelledWithoutAUsableProfileFile()
+    {
+        var missing = RunHistoryManager.ObserveTick("performanceServer", 10);
+        Assert.Equal(string.Empty, missing.Run.Profile);
+
+        File.WriteAllText(ProfileFile, "  \n");
+        RunHistoryManager.ResetForTesting();
+        Directory.Delete(Path.Combine(_tempRoot, "Runs"), true);
+        var empty = RunHistoryManager.ObserveTick("performanceServer", 10);
+        Assert.Equal(string.Empty, empty.Run.Profile);
+
+        ConfigSettingsState.RunProfileFile = string.Empty;
+        RunHistoryManager.ResetForTesting();
+        Directory.Delete(Path.Combine(_tempRoot, "Runs"), true);
+        Assert.Equal(string.Empty, RunHistoryManager.ObserveTick("performanceServer", 10).Run.Profile);
+    }
+
+    [Fact]
+    public void ObserveTick_ReadsTheProfileWhenARunBeginsNotWhenItIsObserved()
+    {
+        File.WriteAllText(ProfileFile, "first-lane");
+        var first = RunHistoryManager.ObserveTick("performanceServer", 500);
+
+        File.WriteAllText(ProfileFile, "second-lane");
+        var sameRun = RunHistoryManager.ObserveTick("performanceServer", 900);
+        var nextRun = RunHistoryManager.ObserveTick("performanceServer", 5);
+
+        Assert.Equal("first-lane", sameRun.Run.Profile);
+        Assert.Equal(first.Run.RunId, sameRun.Run.RunId);
+        Assert.True(nextRun.StartedNewRun);
+        Assert.Equal("second-lane", nextRun.Run.Profile);
+    }
+
+    [Fact]
+    public void ObserveTick_KeepsTheProfileAcrossATrackerRestart()
+    {
+        File.WriteAllText(ProfileFile, "m4-economy-stage");
+        RunHistoryManager.ObserveTick("performanceServer", 123);
+        RunHistoryManager.ResetForTesting();
+        File.Delete(ProfileFile);
+
+        var restored = RunHistoryManager.ObserveTick("performanceServer", 200);
+
+        Assert.False(restored.StartedNewRun);
+        Assert.Equal("m4-economy-stage", restored.Run.Profile);
+    }
+
     public void Dispose()
     {
         RunHistoryManager.ResetForTesting();
@@ -78,6 +143,7 @@ public sealed class RunHistoryManagerTests : IDisposable
         ConfigSettingsState.RunHistoryEnabled = _previousEnabled;
         ConfigSettingsState.RunResetTickThreshold = _previousResetThreshold;
         ConfigSettingsState.RunVersion = _previousVersion;
+        ConfigSettingsState.RunProfileFile = _previousProfileFile;
         Directory.Delete(_tempRoot, true);
     }
 

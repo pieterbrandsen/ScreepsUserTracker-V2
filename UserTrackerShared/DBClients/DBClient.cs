@@ -6,6 +6,7 @@ using UserTrackerShared.DBClients.TimeScale;
 using UserTrackerShared.DBClients.TimeScaleDB;
 using UserTrackerShared.Models;
 using UserTrackerShared.Models.ScreepsAPI;
+using UserTrackerShared.Managers;
 using UserTrackerShared.States;
 using UserTrackerShared.Utilities;
 
@@ -60,6 +61,25 @@ namespace UserTrackerShared.DBClients
         private static string BuildTimeScaleConnectionString()
         {
             return $"Host={ConfigSettingsState.TimeScaleDbHost};Port={ConfigSettingsState.TimeScaleDbPort};Database={ConfigSettingsState.TimeScaleDbDBName};Username={ConfigSettingsState.TimeScaleDbUser};Password={ConfigSettingsState.TimeScaleDbPassword};";
+        }
+
+        /// <summary>
+        /// The most recent tick already recorded for this shard, or null. Only QuestDB implements
+        /// this - it is the only backend enabled for any server this tracker currently runs
+        /// against, and it is the one ShardStateManager resumes sync from.
+        /// </summary>
+        public static async Task<long?> GetLastSyncedTick(string shard)
+        {
+            var cursor = HistorySyncCursor.Read(shard);
+            if (cursor.HasValue)
+            {
+                return cursor;
+            }
+            if (ConfigSettingsState.QuestDbEnabled)
+            {
+                return await QuestDBClientState.GetLastSyncedTick(shard);
+            }
+            return null;
         }
 
         public static async Task WriteScreepsRoomHistory(string shard, string room, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory, string runId = "")

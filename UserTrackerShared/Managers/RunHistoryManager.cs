@@ -76,6 +76,7 @@ public static class RunHistoryManager
         {
             RunId = BuildRunId(now, suffix),
             Version = ResolveVersion(),
+            Profile = ResolveProfile(),
             Shard = shard,
             StartedAtUtc = now,
             InitialObservedTick = tick,
@@ -109,6 +110,27 @@ public static class RunHistoryManager
         }
 
         return ConfigSettingsState.RunVersion;
+    }
+
+    /// <summary>
+    /// Which benchmark lane this run is, read from the file the runner writes beside the version.
+    /// Unlike the version there is no configured fallback: a run the runner did not label has no
+    /// profile, and a profile left from an earlier launch is the runner's to clear.
+    /// </summary>
+    private static string ResolveProfile()
+    {
+        var path = ConfigSettingsState.RunProfileFile;
+        if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+
+        try
+        {
+            return File.Exists(path) ? File.ReadAllText(path).Trim() : string.Empty;
+        }
+        catch
+        {
+            // An unreadable file must not stop a run starting; the run is simply unlabelled.
+            return string.Empty;
+        }
     }
 
     /// <summary>
@@ -250,6 +272,7 @@ public static class RunHistoryManager
     {
         RunId = run.RunId,
         Version = run.Version,
+        Profile = run.Profile,
         Shard = run.Shard,
         StartedAtUtc = run.StartedAtUtc,
         InitialObservedTick = run.InitialObservedTick,

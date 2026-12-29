@@ -116,6 +116,13 @@ namespace UserTrackerShared.States
         /// when it is unset, missing or empty.
         /// </summary>
         public static string RunVersionFile { get; set; } = string.Empty;
+
+        /// <summary>
+        /// A file holding the benchmark profile (lane) of the next run, written by the runner beside
+        /// the version file. Read when a run begins; a missing, unreadable or empty file means the
+        /// run carries no profile, so its rows have no run_profile.
+        /// </summary>
+        public static string RunProfileFile { get; set; } = string.Empty;
         public static string ObjectsFolder { get; set; } = string.Empty;
         public static bool LiveAssertRoomHistory { get; set; }
 
@@ -184,6 +191,7 @@ namespace UserTrackerShared.States
             RunHistoryEnabled = reader.GetBool("RUN_HISTORY_ENABLED", false);
             RunVersion = reader.GetString("RUN_VERSION").Trim();
             RunVersionFile = reader.GetString("RUN_VERSION_FILE").Trim();
+            RunProfileFile = reader.GetString("RUN_PROFILE_FILE").Trim();
             LiveAssertRoomHistory = reader.GetRequiredBool("LIVE_ASSERT_ROOM_HISTORY");
         }
 

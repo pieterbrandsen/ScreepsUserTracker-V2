@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System.Configuration;
 using System.Diagnostics;
@@ -181,14 +181,22 @@ namespace UserTrackerShared.Utilities
                         _historyRequestThrottler.Release();
                     }
 
-                    // A plain 500 here is the history mod saying it has no record for this room
-                    // and window, which is the answer for most rooms most of the time and cannot
-                    // be improved by asking again. Retrying it turned 484 rooms into ~2200
-                    // requests every cycle, and that load lands on the same process that runs the
-                    // game: tick time went 205ms -> 336ms while the retries were in flight.
+                    // On a stock history mod a plain 500 is "no record for this room and window",
+                    // which is the answer for most rooms most of the time and cannot be improved by
+                    // asking again. Retrying it turned 484 rooms into ~2200 requests every cycle,
+                    // and that load lands on the same process that runs the game: tick time went
+                    // 205ms -> 336ms while the retries were in flight.
                     //
-                    // 502/503/504, 429 and connection failures are still retried - those are a
+                    // On a mod that reports each case separately a 500 is a genuine read failure
+                    // instead - but it is still returned straight away rather than retried here.
+                    // Asking again inside the request would reintroduce that cost on every stock
+                    // server, and the caller already has a better place to retry from: the status
+                    // is classified in HistoryResponse and a failure is queued for a later cycle.
+                    //
+                    // 502/503/504, 429 and connection failures are still retried here - those are a
                     // server that is unwell or restarting, where asking again is the whole point.
+                    // 425 "not written yet" is below 500, so it returns immediately and is queued
+                    // by the caller, which is what it is for.
                     var noRecordForThisWindow = response.StatusCode == HttpStatusCode.InternalServerError;
                     if (response.IsSuccessStatusCode || noRecordForThisWindow || ((int)response.StatusCode < 500 && response.StatusCode != HttpStatusCode.TooManyRequests) || attempt == maxAttempts)
                     {
