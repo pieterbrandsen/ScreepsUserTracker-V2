@@ -10547,15 +10547,41 @@
                     ]
                 },
                 "datasource": {
-                    "type": "questdb-questdb-datasource",
-                    "uid": "P2596F1C8E12435D2"
+                    "type": "yesoreyeram-infinity-datasource",
+                    "uid": "PD579E7FC1F358F95"
                 },
-                "definition": "SELECT distinct\n  user\nFROM ${Server}_user_history\nwhere shard in ($Shards)",
+                "definition": "POST /api/values users",
                 "includeAll": true,
                 "multi": true,
                 "name": "Users",
                 "options": [],
-                "query": "SELECT distinct\n  user\nFROM ${Server}_user_history\nwhere shard in ($Shards)",
+                "query": {
+                    "infinityQuery": {
+                        "columns": [
+                            {
+                                "selector": "value",
+                                "text": "value",
+                                "type": "string"
+                            }
+                        ],
+                        "filters": [],
+                        "format": "table",
+                        "parser": "backend",
+                        "refId": "variable",
+                        "root_selector": "data",
+                        "source": "url",
+                        "type": "json",
+                        "url": "http://query-middleware:9001/api/values",
+                        "url_options": {
+                            "body_content_type": "text/plain",
+                            "body_type": "raw",
+                            "data": "{\r\n  \"datasource\": \"${Server}\",\r\n  \"usedDataType\": \"user\",\r\n  \"column\": \"user\",\r\n  \"shards\": ${Shards}\r\n}",
+                            "method": "POST"
+                        }
+                    },
+                    "query": "",
+                    "queryType": "infinity"
+                },
                 "refresh": 1,
                 "regex": "",
                 "sort": 1,
@@ -10572,15 +10598,41 @@
                     ]
                 },
                 "datasource": {
-                    "type": "questdb-questdb-datasource",
-                    "uid": "P2596F1C8E12435D2"
+                    "type": "yesoreyeram-infinity-datasource",
+                    "uid": "PD579E7FC1F358F95"
                 },
-                "definition": "SELECT distinct\n  room\nFROM ${Server}_room_history\nwhere shard in ($Shards)\nand user in ($Users)",
+                "definition": "POST /api/values rooms",
                 "includeAll": true,
                 "multi": true,
                 "name": "Rooms",
                 "options": [],
-                "query": "SELECT distinct\n  room\nFROM ${Server}_room_history\nwhere shard in ($Shards)\nand user in ($Users)",
+                "query": {
+                    "infinityQuery": {
+                        "columns": [
+                            {
+                                "selector": "value",
+                                "text": "value",
+                                "type": "string"
+                            }
+                        ],
+                        "filters": [],
+                        "format": "table",
+                        "parser": "backend",
+                        "refId": "variable",
+                        "root_selector": "data",
+                        "source": "url",
+                        "type": "json",
+                        "url": "http://query-middleware:9001/api/values",
+                        "url_options": {
+                            "body_content_type": "text/plain",
+                            "body_type": "raw",
+                            "data": "{\r\n  \"datasource\": \"${Server}\",\r\n  \"usedDataType\": \"room\",\r\n  \"column\": \"room\",\r\n  \"shards\": ${Shards},\r\n  \"users\": ${Users}\r\n}",
+                            "method": "POST"
+                        }
+                    },
+                    "query": "",
+                    "queryType": "infinity"
+                },
                 "refresh": 1,
                 "regex": "",
                 "sort": 1,

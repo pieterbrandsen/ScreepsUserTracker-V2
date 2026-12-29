@@ -1,10 +1,12 @@
 using Newtonsoft.Json;
+using System.Net.Http.Headers;
 using Newtonsoft.Json.Linq;
 using QuestDB;
 using QuestDB.Senders;
 using System.Text;
 using System.Threading.Channels;
 using UserTrackerShared.Helpers;
+using UserTrackerShared.Managers;
 using UserTrackerShared.Models;
 using UserTrackerShared.Models.Db;
 using UserTrackerShared.Models.ScreepsAPI;
@@ -121,11 +123,21 @@ namespace UserTrackerShared.DBClients
                             var firstPoint = row.FirstOrDefault();
                             if (firstPoint == null) continue;
 
-                            sender.Table(firstPoint.Database)
+                            var command = sender.Table(firstPoint.Database)
                                 .Symbol("shard", firstPoint.Shard)
                                 .Symbol("room", firstPoint.Room)
-                                .Symbol("user", firstPoint.Username)
-                                .Column("tick", firstPoint.Tick);
+                                .Symbol("user", firstPoint.Username);
+                            if (!string.IsNullOrWhiteSpace(firstPoint.RunId))
+                            {
+                                command = command
+                                    .Symbol("run_id", firstPoint.RunId)
+                                    .Symbol("run_version", firstPoint.RunVersion);
+                                if (!string.IsNullOrWhiteSpace(firstPoint.RunProfile))
+                                {
+                                    command = command.Symbol("run_profile", firstPoint.RunProfile);
+                                }
+                            }
+                            command.Column("tick", firstPoint.Tick);
 
                             foreach (var point in row)
                             {
@@ -333,16 +345,16 @@ namespace UserTrackerShared.DBClients
             }
         }
 
-        public static void UploadRoomHistoryData(string database, string shard, string room, long tick, long timestamp, string username, object obj)
-            => UploadHistoryData(database, shard, room, tick, timestamp, username, obj);
+        public static void UploadRoomHistoryData(string database, string shard, string room, long tick, long timestamp, string username, object obj, string runId = "", string runVersion = "", string runProfile = "")
+            => UploadHistoryData(database, shard, room, tick, timestamp, username, obj, runId, runVersion, runProfile);
 
-        public static void UploadUserHistoryData(string database, string shard, long tick, long timestamp, string username, object obj)
-            => UploadHistoryData(database, shard, "", tick, timestamp, username, obj);
+        public static void UploadUserHistoryData(string database, string shard, long tick, long timestamp, string username, object obj, string runId = "", string runVersion = "", string runProfile = "")
+            => UploadHistoryData(database, shard, "", tick, timestamp, username, obj, runId, runVersion, runProfile);
 
-        public static void UploadGlobalHistoryData(string database, string shard, long tick, long timestamp, object obj)
-            => UploadHistoryData(database, shard, "", tick, timestamp, "", obj);
+        public static void UploadGlobalHistoryData(string database, string shard, long tick, long timestamp, object obj, string runId = "", string runVersion = "", string runProfile = "")
+            => UploadHistoryData(database, shard, "", tick, timestamp, "", obj, runId, runVersion, runProfile);
 
-        private static void UploadHistoryData(string database, string shard, string room, long tick, long timestamp, string username, object obj)
+        private static void UploadHistoryData(string database, string shard, string room, long tick, long timestamp, string username, object obj, string runId, string runVersion, string runProfile)
         {
             try
             {
@@ -353,7 +365,7 @@ namespace UserTrackerShared.DBClients
                 foreach (var kvp in flattenedData.Where(kvp => kvp.Value is long or int or double or decimal))
                 {
                     row.Add(new QuestHistoryPointDataParameter(database, shard, room, tick, timestamp,
-                        username, kvp.Key.ToLowerInvariant(), Convert.ToDouble(kvp.Value)));
+                        username, kvp.Key.ToLowerInvariant(), Convert.ToDouble(kvp.Value), runId, runVersion, runProfile));
                 }
                 AddHistoryRow(row);
             }
@@ -403,7 +415,19 @@ namespace UserTrackerShared.DBClients
                 var sender = await GetSenderInstanceAsync();
 
                 var command = sender.Table(database)
-                        .Symbol("shard", performanceClassDto.Shard)
+                        .Symbol("shard", performanceClassDto.Shard);
+                if (!string.IsNullOrWhiteSpace(performanceClassDto.RunId))
+                {
+                    command = command
+                        .Symbol("run_id", performanceClassDto.RunId)
+                        .Symbol("run_version", performanceClassDto.RunVersion);
+                    if (!string.IsNullOrWhiteSpace(performanceClassDto.RunProfile))
+                    {
+                        command = command.Symbol("run_profile", performanceClassDto.RunProfile);
+                    }
+                    command = command.Column("tick", performanceClassDto.Tick);
+                }
+                command = command
                         .Column("ticksBehind", performanceClassDto.TicksBehind)
                         .Column("timeTakenMs", performanceClassDto.TimeTakenMs)
                         .Column("totalRooms", performanceClassDto.TotalRooms);
@@ -822,10 +846,17 @@ namespace UserTrackerShared.DBClients
 
             return (creepPartsCount, creepPartsCounts);
         }
-        private static (decimal, Dictionary<string, decimal>, decimal, decimal) GetCreepIntentsCounts(ActionLogDto actionLog)
+        private static (decimal, Dictionary<string, decimal>, decimal, decimal, decimal, decimal) GetCreepIntentsCounts(ActionLogDto actionLog)
         {
             decimal energyInflow = 0;
             decimal energyOutflow = 0;
+            // Withdraw/pickup and transfer/drop move energy the room already harvested between a
+            // creep and a structure or a ground pile - internal logistics (hauling, drop mining),
+            // not a genuine new source of energy or a genuine consumption of it. Tracked separately
+            // so that activity cannot inflate the harvest/repair/build/upgrade totals: Inflow is
+            // harvest only, Outflow is repair/build/upgradeController only.
+            decimal energyWithdrawn = 0;
+            decimal energyTransferred = 0;
             decimal creepIntentsCount = 0;
             var creepIntentsCounts = new Dictionary<string, decimal>()
             {
@@ -906,6 +937,29 @@ namespace UserTrackerShared.DBClients
 
             creepIntentsCount += actionLog.TransferEnergy.Count;
             creepIntentsCounts["transfer_energy"] = actionLog.TransferEnergy.Count;
+            // A real amount on a forked engine, reconstructed from store deltas otherwise - see
+            // TransferEnergyAction and ComputeTransferOutflow. 0 wherever neither applied (e.g.
+            // an unpatched server with no previous-tick baseline). Tracked as withdraw/transfer
+            // "spending", not energy outflow - see the field comment above.
+            energyTransferred += actionLog.TransferEnergy.Outflow;
+
+            creepIntentsCount += actionLog.Withdraw.Count;
+            creepIntentsCounts["withdraw"] = actionLog.Withdraw.Count;
+            // Only ever populated on a forked engine - see WithdrawAction. 0 (not an estimate)
+            // otherwise.
+            energyWithdrawn += actionLog.Withdraw.Inflow;
+
+            creepIntentsCount += actionLog.Pickup.Count;
+            creepIntentsCounts["pickup"] = actionLog.Pickup.Count;
+            // Grouped with withdraw, not harvest - picking up a room's own drop-mined pile is the
+            // same energy being handled a second time, not new income.
+            energyWithdrawn += actionLog.Pickup.Inflow;
+
+            creepIntentsCount += actionLog.Drop.Count;
+            creepIntentsCounts["drop"] = actionLog.Drop.Count;
+            // Grouped with transfer, not repair/build/upgrade - dropping mined energy for a hauler
+            // to collect later is logistics, not consumption.
+            energyTransferred += actionLog.Drop.Outflow;
 
             creepIntentsCount += actionLog.RunReaction.Count;
             creepIntentsCounts["run_reaction"] = actionLog.RunReaction.Count;
@@ -920,22 +974,26 @@ namespace UserTrackerShared.DBClients
             creepIntentsCounts["power"] = actionLog.Power.Count;
 
 
-            return (creepIntentsCount, creepIntentsCounts, energyInflow, energyOutflow);
+            return (creepIntentsCount, creepIntentsCounts, energyInflow, energyOutflow, energyWithdrawn, energyTransferred);
         }
-        public static (decimal, Dictionary<string, decimal>, decimal, decimal) GetCreepIntentsCounts(ScreepsRoomHistoryDto history)
+        public static (decimal, Dictionary<string, decimal>, decimal, decimal, decimal, decimal) GetCreepIntentsCounts(ScreepsRoomHistoryDto history)
         {
             decimal creepEnergyInflow = 0;
             decimal creepEnergyOutflow = 0;
+            decimal creepEnergyWithdrawn = 0;
+            decimal creepEnergyTransferred = 0;
             var creepIntentsCounts = new Dictionary<string, decimal>();
             decimal creepIntentsCount = 0;
 
             if (history.Creeps.OwnedCreeps != null)
             {
                 var actionLog = history.Creeps.OwnedCreeps.ActionLog;
-                var (count, counts, energyInflow, energyOutflow) = GetCreepIntentsCounts(actionLog);
+                var (count, counts, energyInflow, energyOutflow, energyWithdrawn, energyTransferred) = GetCreepIntentsCounts(actionLog);
                 creepIntentsCount += count;
                 creepEnergyInflow += energyInflow;
                 creepEnergyOutflow += energyOutflow;
+                creepEnergyWithdrawn += energyWithdrawn;
+                creepEnergyTransferred += energyTransferred;
                 foreach (var kvp in counts)
                 {
                     if (creepIntentsCounts.ContainsKey(kvp.Key))
@@ -945,7 +1003,7 @@ namespace UserTrackerShared.DBClients
                 }
             }
 
-            return (creepIntentsCount, creepIntentsCounts, creepEnergyInflow, creepEnergyOutflow);
+            return (creepIntentsCount, creepIntentsCounts, creepEnergyInflow, creepEnergyOutflow, creepEnergyWithdrawn, creepEnergyTransferred);
         }
 
         public static (decimal, Dictionary<string, decimal>) GetStructureStoreCounts(Store store, bool detailed = false)
@@ -1050,8 +1108,9 @@ namespace UserTrackerShared.DBClients
     {
         private static readonly Serilog.ILogger _logger = Logger.GetLogger(LogCategory.QuestDB);
         private static readonly HttpClient _httpClient = CreateHttpClient();
+        private static readonly HttpClient _resumeHttpClient = CreateHttpClient(TimeSpan.FromMinutes(2));
 
-        private static HttpClient CreateHttpClient()
+        private static HttpClient CreateHttpClient(TimeSpan? timeout = null)
         {
             var handler = new SocketsHttpHandler()
             {
@@ -1063,21 +1122,52 @@ namespace UserTrackerShared.DBClients
 
             return new HttpClient(handler)
             {
-                Timeout = TimeSpan.FromSeconds(10)
+                Timeout = timeout ?? TimeSpan.FromSeconds(10)
             };
         }
 
+        /// <summary>
+        /// Whether a row already exists for this user's season, so <see cref="WriteHistoricalLeaderboardData"/>
+        /// does not duplicate it.
+        ///
+        /// Two bugs lived here together, and either alone hid the other: the request carried no
+        /// Basic Auth, so on a server with QDB_HTTP_USER/PASSWORD set (ours) every call was a 401;
+        /// and the existence check counted newlines in the response body, which is meaningless
+        /// against QuestDB's actual /exec output - one compact line of JSON regardless of whether
+        /// the row was found. `lines.Length > 2` was therefore false unconditionally, auth or not,
+        /// so every season's data was re-uploaded on every run rather than checked for first.
+        /// </summary>
         private static async Task<bool> ContainsHistoricalLeaderboardData(string database, SeasonListItem seasonItem)
         {
             try
             {
-                var sql = $"SELECT 1 FROM {database} WHERE season = '{seasonItem.Season}' and user = '{seasonItem.UserName}' LIMIT 1";
-                var response = await _httpClient.GetAsync($"http://{ConfigSettingsState.QuestDbHost}:9000/exec?query=" + Uri.EscapeDataString(sql));
-                var content = await response.Content.ReadAsStringAsync();
+                var season = seasonItem.Season.Replace("'", "''");
+                var user = seasonItem.UserName.Replace("'", "''");
+                var sql = $"SELECT 1 FROM {database} WHERE season = '{season}' and user = '{user}' LIMIT 1";
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Get,
+                    $"http://{ConfigSettingsState.QuestDbHost}:9000/exec?query=" + Uri.EscapeDataString(sql));
+                if (!string.IsNullOrEmpty(ConfigSettingsState.QuestDbUser))
+                {
+                    var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                        $"{ConfigSettingsState.QuestDbUser}:{ConfigSettingsState.QuestDbPassword}"));
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);
+                }
+                var response = await _httpClient.SendAsync(request);
+                if (!response.IsSuccessStatusCode)
+                {
+                    // Cannot tell whether the row is there. Erring toward "not present" risks a
+                    // duplicate row, recoverable later with a dedup query; erring the other way
+                    // risks silently dropping a season's data forever. The lesser risk wins.
+                    _logger.Warning(
+                        "Could not check for existing leaderboard data for user {User} in season {Season} ({Status})",
+                        seasonItem.UserName, seasonItem.Season, response.StatusCode);
+                    return false;
+                }
 
-                var lines = content.Split('\n');
-                bool exists = lines.Length > 2;
-                return exists;
+                var content = await response.Content.ReadAsStringAsync();
+                var dataset = JObject.Parse(content)["dataset"] as JArray;
+                return dataset != null && dataset.Count > 0;
             }
             catch (Exception ex)
             {
@@ -1086,12 +1176,61 @@ namespace UserTrackerShared.DBClients
             }
         }
 
+        /// <summary>
+        /// The most recent tick already recorded for this shard in `{ServerName}_room_history`, or
+        /// null if there is none - a fresh server, a fresh shard, or a query that failed. Read-only,
+        /// so any failure here degrades to "nothing to resume from" rather than interrupting sync.
+        /// </summary>
+        public static async Task<long?> GetLastSyncedTick(string shard)
+        {
+            try
+            {
+                var database = $"{ConfigSettingsState.ServerName}_room_history";
+                var sql = $"SELECT max(tick) FROM {database} WHERE shard = '{shard.Replace("'", "''")}'";
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Get,
+                    $"http://{ConfigSettingsState.QuestDbHost}:9000/exec?query=" + Uri.EscapeDataString(sql));
+                // QDB_HTTP_USER/QDB_HTTP_PASSWORD enable Basic Auth on /exec for any server that
+                // sets them (ours does). Without this every call here was a silent 401: caught by
+                // the !IsSuccessStatusCode branch below, logged as "nothing to resume from", and
+                // indistinguishable from a genuinely empty table - which is exactly how a real
+                // credentials problem hid behind the one answer that also means "this is fine".
+                if (!string.IsNullOrEmpty(ConfigSettingsState.QuestDbUser))
+                {
+                    var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                        $"{ConfigSettingsState.QuestDbUser}:{ConfigSettingsState.QuestDbPassword}"));
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basic);
+                }
+                // This is only the migration path for installations that do not have the small
+                // on-disk cursor yet. A cold max(tick) over a large history table can legitimately
+                // take longer than the normal ten-second API timeout.
+                var response = await _resumeHttpClient.SendAsync(request);
+                if (!response.IsSuccessStatusCode)
+                {
+                    // Most often the table does not exist yet, because nothing has ever synced for
+                    // this server - not a fault, just nothing to resume from.
+                    _logger.Information("No prior sync position for shard {Shard} ({Status})", shard, response.StatusCode);
+                    return null;
+                }
+
+                var content = await response.Content.ReadAsStringAsync();
+                var dataset = JObject.Parse(content)["dataset"] as JArray;
+                var cell = dataset?.Count > 0 ? dataset[0][0] : null;
+                return cell != null && cell.Type != JTokenType.Null ? cell.Value<long>() : (long?)null;
+            }
+            catch (Exception ex)
+            {
+                _logger.Warning(ex, "Could not read the last synced tick for shard {Shard}; resuming from the backward-tick cap instead", shard);
+                return null;
+            }
+        }
+
         public static QuestDBHistoryDTO GetQuestDBDto(ScreepsRoomHistoryDto screepsRoomHistory)
         {
             var (structureCount, placedStructureCounts, structureCounts) = QuestDBDtoHelper.GetStructureCounts(screepsRoomHistory);
             var (creepCount, ownedCreepCount, enemyCreepCount, otherCreepCount, powerCreepCount) = QuestDBDtoHelper.GetCreepCounts(screepsRoomHistory);
             var (ownedCreepPartsCount, ownedCreepPartsCounts) = QuestDBDtoHelper.GetCreepPartsCounts(screepsRoomHistory);
-            var (creepIntentCount, creepIntentCounts, creepEnergyInflow, creepEnergyOutflow) = QuestDBDtoHelper.GetCreepIntentsCounts(screepsRoomHistory);
+            var (creepIntentCount, creepIntentCounts, creepEnergyInflow, creepEnergyOutflow, creepEnergyWithdrawn, creepEnergyTransferred) = QuestDBDtoHelper.GetCreepIntentsCounts(screepsRoomHistory);
             var (ownedRoomCount, reservedRoomCount) = (screepsRoomHistory.Structures.Controller.OwnedUserIdCount, screepsRoomHistory.Structures.Controller.ReservationUserIdCount);
             var (storeTotal, storeTotals) = QuestDBDtoHelper.GetStoreCounts(screepsRoomHistory, ConfigSettingsState.QuestDbDetailedEnabled);
             var controller = screepsRoomHistory.Structures.Controller;
@@ -1113,6 +1252,8 @@ namespace UserTrackerShared.DBClients
                 CreepIntentCounts = creepIntentCounts,
                 CreepEnergyInflow = creepEnergyInflow,
                 CreepEnergyOutflow = creepEnergyOutflow,
+                CreepEnergyWithdrawn = creepEnergyWithdrawn,
+                CreepEnergyTransferred = creepEnergyTransferred,
 
                 OwnedRoomCount = ownedRoomCount,
                 ReservedRoomCount = reservedRoomCount,
@@ -1133,7 +1274,7 @@ namespace UserTrackerShared.DBClients
             return questDBHistoryDTO;
         }
 
-        public static async Task WriteScreepsRoomHistory(string shard, string room, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory)
+        public static async Task WriteScreepsRoomHistory(string shard, string room, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory, string runId = "")
         {
             try
             {
@@ -1153,11 +1294,19 @@ namespace UserTrackerShared.DBClients
                         username = apiUser?.Username ?? "";
                     }
                 }
+                // Last point that knows the name. ShardStateManager drops hidden accounts before
+                // calling this, but it reads the user cache only - and the cache is still being
+                // filled for the first window of a run, so a row can arrive here as "unowned" and
+                // leave with a name. That is exactly how three Screeps-owned rows per run kept
+                // landing in a table that was supposed to hide them.
+                if (UserVisibility.IsHidden(username)) return;
+
                 var database = $"{ConfigSettingsState.ServerName}_room_history";
                 var questDBHistoryDTO = GetQuestDBDto(screepsRoomHistory);
 
                 _logger.Information("Uploading room history data for {Shard}/{Room} at tick {Tick} (user: {Username}/{UserId})", shard, room, tick, username, userId);
-                QuestDBClientWriter.UploadRoomHistoryData(database, shard, room, tick, timestamp, username, questDBHistoryDTO);
+                var run = RunHistoryManager.GetCurrent(shard);
+                QuestDBClientWriter.UploadRoomHistoryData(database, shard, room, tick, timestamp, username, questDBHistoryDTO, runId, run.Version, run.Profile);
             }
             catch (Exception e)
             {
@@ -1166,15 +1315,18 @@ namespace UserTrackerShared.DBClients
             }
         }
 
-        public static void WriteScreepsUserHistory(string shard, string username, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory)
+        public static void WriteScreepsUserHistory(string shard, string username, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory, string runId = "")
         {
             try
             {
+                if (UserVisibility.IsHidden(username)) return;
+
                 var database = $"{ConfigSettingsState.ServerName}_user_history";
                 var questDBHistoryDTO = GetQuestDBDto(screepsRoomHistory);
 
                 _logger.Information("Uploading user history data for {Shard} at tick {Tick} (user: {Username})", shard, tick, username);
-                QuestDBClientWriter.UploadUserHistoryData(database, shard, tick, timestamp, username, questDBHistoryDTO);
+                var run = RunHistoryManager.GetCurrent(shard);
+                QuestDBClientWriter.UploadUserHistoryData(database, shard, tick, timestamp, username, questDBHistoryDTO, runId, run.Version, run.Profile);
             }
             catch (Exception e)
             {
@@ -1183,7 +1335,7 @@ namespace UserTrackerShared.DBClients
             }
         }
 
-        public static void WriteScreepsGlobalHistory(string shard, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory)
+        public static void WriteScreepsGlobalHistory(string shard, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory, string runId = "")
         {
             try
             {
@@ -1191,7 +1343,8 @@ namespace UserTrackerShared.DBClients
                 var questDBHistoryDTO = GetQuestDBDto(screepsRoomHistory);
 
                 _logger.Information("Uploading user history data for {Shard} at tick {Tick}", shard, tick);
-                QuestDBClientWriter.UploadGlobalHistoryData(database, shard, tick, timestamp, questDBHistoryDTO);
+                var run = RunHistoryManager.GetCurrent(shard);
+                QuestDBClientWriter.UploadGlobalHistoryData(database, shard, tick, timestamp, questDBHistoryDTO, runId, run.Version, run.Profile);
             }
             catch (Exception e)
             {

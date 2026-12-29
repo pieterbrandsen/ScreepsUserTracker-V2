@@ -41,6 +41,7 @@ namespace UserTrackerShared.States
                 {
                     Shards.Add(new ShardStateManager($"shard{i}"));
                 }
+                Shards.Add(new ShardStateManager($"shardx"));
             }
 
             if (ConfigSettingsState.StartsShards)

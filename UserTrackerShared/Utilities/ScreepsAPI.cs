@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System.Configuration;
 using System.Diagnostics;
@@ -35,7 +35,11 @@ namespace UserTrackerShared.Utilities
         private static readonly Serilog.ILogger _leaderboardLogger = Logger.GetLogger(LogCategory.Leaderboard);
         private static readonly Dictionary<string, SemaphoreSlim> _pathThrottlers = new();
         private static readonly object _throttlerLock = new();
-        private static readonly SemaphoreSlim _historyRequestThrottler = new(100);
+        // Lazy so it is built after the config is read rather than at type load, which is what
+        // lets the limit come from configuration at all.
+        private static readonly Lazy<SemaphoreSlim> _historyRequestThrottlerLazy =
+            new(() => new SemaphoreSlim(ConfigSettingsState.HistoryRequestConcurrency));
+        private static SemaphoreSlim _historyRequestThrottler => _historyRequestThrottlerLazy.Value;
 
         private static readonly HttpClient _normalHttpClient = new(new SocketsHttpHandler
         {
@@ -148,8 +152,18 @@ namespace UserTrackerShared.Utilities
 
         private static async Task<HttpResponseMessage?> GetHistoryFileAsync(string requestUrl)
         {
+            // Most rooms have no history file for most windows, and this server answers that with
+            // HTTP 500 - which this loop cannot tell from a real fault, so it retries. With 500ms
+            // growing to 2000ms that was five seconds of waiting per absent room, and since every
+            // room is asked every window, the whole cycle waited for it: measured at 5.4s per
+            // cycle for 484 rooms while a single request answers in 1.2ms.
+            //
+            // The long delays are a rate-limit policy, which is right for the public API and wrong
+            // for a private server reading its own SQLite. Same five attempts, so nothing that
+            // used to be recovered is given up on sooner in substance, but the waiting is scaled
+            // to what it is actually waiting for.
             const int maxAttempts = 5;
-            const int initialDelayMs = 500;
+            const int initialDelayMs = 25;
 
             for (var attempt = 1; attempt <= maxAttempts; attempt++)
             {
@@ -167,7 +181,24 @@ namespace UserTrackerShared.Utilities
                         _historyRequestThrottler.Release();
                     }
 
-                    if (response.IsSuccessStatusCode || ((int)response.StatusCode < 500 && response.StatusCode != HttpStatusCode.TooManyRequests) || attempt == maxAttempts)
+                    // On a stock history mod a plain 500 is "no record for this room and window",
+                    // which is the answer for most rooms most of the time and cannot be improved by
+                    // asking again. Retrying it turned 484 rooms into ~2200 requests every cycle,
+                    // and that load lands on the same process that runs the game: tick time went
+                    // 205ms -> 336ms while the retries were in flight.
+                    //
+                    // On a mod that reports each case separately a 500 is a genuine read failure
+                    // instead - but it is still returned straight away rather than retried here.
+                    // Asking again inside the request would reintroduce that cost on every stock
+                    // server, and the caller already has a better place to retry from: the status
+                    // is classified in HistoryResponse and a failure is queued for a later cycle.
+                    //
+                    // 502/503/504, 429 and connection failures are still retried here - those are a
+                    // server that is unwell or restarting, where asking again is the whole point.
+                    // 425 "not written yet" is below 500, so it returns immediately and is queued
+                    // by the caller, which is what it is for.
+                    var noRecordForThisWindow = response.StatusCode == HttpStatusCode.InternalServerError;
+                    if (response.IsSuccessStatusCode || noRecordForThisWindow || ((int)response.StatusCode < 500 && response.StatusCode != HttpStatusCode.TooManyRequests) || attempt == maxAttempts)
                     {
                         return response;
                     }
@@ -184,7 +215,8 @@ namespace UserTrackerShared.Utilities
                     return null;
                 }
 
-                await Task.Delay(initialDelayMs * attempt);
+                // 25, 50, 100, 200ms - 375ms in total against the old 5000ms.
+                await Task.Delay(initialDelayMs * (1 << (attempt - 1)));
             }
 
             return null;

@@ -1051,6 +1051,8 @@ namespace UserTracker.Tests.Models
 
             Assert.Equal(2000, questDto.CreepEnergyInflow);
             Assert.Equal(6000, questDto.CreepEnergyOutflow);
+            Assert.Equal(0, questDto.CreepEnergyWithdrawn);
+            Assert.Equal(0, questDto.CreepEnergyTransferred);
         }
 
         [Fact]

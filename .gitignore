@@ -2,6 +2,7 @@
 appsettings.development.json
 docker-compose.custom.yml
 data/questdb
+ComposeProject/objects/
 
 
 ## Ignore Visual Studio temporary files, build results, and

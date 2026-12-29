@@ -92,4 +92,31 @@ public class AppSettingsReaderTests
         var reader = new AppSettingsReader(new NameValueCollection { ["flag"] = "maybe" });
         Assert.Throws<System.ArgumentException>(() => reader.GetRequiredBool("flag"));
     }
+
+    [Fact]
+    public void GetInt_UsesTheConfiguredValueWhenItIsThere()
+    {
+        var reader = new AppSettingsReader(new NameValueCollection { { "HISTORY_REQUEST_CONCURRENCY", "300" } });
+
+        Assert.Equal(300, reader.GetInt("HISTORY_REQUEST_CONCURRENCY", 100));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("many")]
+    [InlineData("0")]
+    [InlineData("-5")]
+    public void GetInt_FallsBackRatherThanThrowing(string? value)
+    {
+        // Every existing config predates this key, and a tuning knob with a typo in it should not
+        // stop a tracker from starting. Zero and negative fall back too: a semaphore built from
+        // either would deadlock or throw at the first request.
+        var settings = new NameValueCollection();
+        if (value != null) settings.Add("HISTORY_REQUEST_CONCURRENCY", value);
+        var reader = new AppSettingsReader(settings);
+
+        Assert.Equal(100, reader.GetInt("HISTORY_REQUEST_CONCURRENCY", 100));
+    }
 }

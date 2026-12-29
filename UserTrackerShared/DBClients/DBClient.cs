@@ -6,6 +6,7 @@ using UserTrackerShared.DBClients.TimeScale;
 using UserTrackerShared.DBClients.TimeScaleDB;
 using UserTrackerShared.Models;
 using UserTrackerShared.Models.ScreepsAPI;
+using UserTrackerShared.Managers;
 using UserTrackerShared.States;
 using UserTrackerShared.Utilities;
 
@@ -62,7 +63,26 @@ namespace UserTrackerShared.DBClients
             return $"Host={ConfigSettingsState.TimeScaleDbHost};Port={ConfigSettingsState.TimeScaleDbPort};Database={ConfigSettingsState.TimeScaleDbDBName};Username={ConfigSettingsState.TimeScaleDbUser};Password={ConfigSettingsState.TimeScaleDbPassword};";
         }
 
-        public static async Task WriteScreepsRoomHistory(string shard, string room, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory)
+        /// <summary>
+        /// The most recent tick already recorded for this shard, or null. Only QuestDB implements
+        /// this - it is the only backend enabled for any server this tracker currently runs
+        /// against, and it is the one ShardStateManager resumes sync from.
+        /// </summary>
+        public static async Task<long?> GetLastSyncedTick(string shard)
+        {
+            var cursor = HistorySyncCursor.Read(shard);
+            if (cursor.HasValue)
+            {
+                return cursor;
+            }
+            if (ConfigSettingsState.QuestDbEnabled)
+            {
+                return await QuestDBClientState.GetLastSyncedTick(shard);
+            }
+            return null;
+        }
+
+        public static async Task WriteScreepsRoomHistory(string shard, string room, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory, string runId = "")
         {
             // if (ConfigSettingsState.InfluxDbEnabled)
             // {
@@ -78,11 +98,11 @@ namespace UserTrackerShared.DBClients
             // }
             if (ConfigSettingsState.QuestDbEnabled)
             {
-                await QuestDBClientState.WriteScreepsRoomHistory(shard, room, tick, timestamp, screepsRoomHistory);
+                await QuestDBClientState.WriteScreepsRoomHistory(shard, room, tick, timestamp, screepsRoomHistory, runId);
             }
         }
 
-        public static void WriteScreepsUserHistory(string shard, string user, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory)
+        public static void WriteScreepsUserHistory(string shard, string user, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory, string runId = "")
         {
             //if (ConfigSettingsState.InfluxDbEnabled)
             //{
@@ -98,11 +118,11 @@ namespace UserTrackerShared.DBClients
             //}
             if (ConfigSettingsState.QuestDbEnabled)
             {
-                QuestDBClientState.WriteScreepsUserHistory(shard, user, tick, timestamp, screepsRoomHistory);
+                QuestDBClientState.WriteScreepsUserHistory(shard, user, tick, timestamp, screepsRoomHistory, runId);
             }
         }
 
-        public static void WriteScreepsGlobalHistory(string shard, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory)
+        public static void WriteScreepsGlobalHistory(string shard, long tick, long timestamp, ScreepsRoomHistoryDto screepsRoomHistory, string runId = "")
         {
             //if (ConfigSettingsState.InfluxDbEnabled)
             //{
@@ -118,7 +138,7 @@ namespace UserTrackerShared.DBClients
             //}
             if (ConfigSettingsState.QuestDbEnabled)
             {
-                QuestDBClientState.WriteScreepsGlobalHistory(shard, tick, timestamp, screepsRoomHistory);
+                QuestDBClientState.WriteScreepsGlobalHistory(shard, tick, timestamp, screepsRoomHistory, runId);
             }
         }
 

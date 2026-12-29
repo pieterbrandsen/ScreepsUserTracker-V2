@@ -2,6 +2,41 @@
 
 ScreepsUserTracker is a tool designed to track and analyze user activity in the game Screeps. It collects data from various sources, processes it, and provides insights into player behavior, performance, and trends over time.
 
+## Performance run history
+
+Run history is opt-in. Add these settings to the tracker's `App*.config` when tracking a server that resets its game tick between performance runs:
+
+```xml
+<add key="RUN_HISTORY_ENABLED" value="true" />
+<add key="RUN_VERSION" value="my-bot-version-or-commit" />
+<add key="RUN_VERSION_AUTO_INCREMENT" value="false" />
+<add key="RUN_VERSION_PREFIX" value="my-bot" />
+<add key="WRITE_HISTORY_FILES" value="true" />
+```
+
+`RUN_HISTORY_ENABLED` defaults to `false`, so regular trackers do not get run metadata or new QuestDB columns. `RUN_VERSION` is an optional static human-readable label; the tracker always generates a unique `run_id`. A backwards-moving server tick automatically starts a new run and resets that shard's synchronization cursor, allowing tick zero and later ticks to be collected again.
+
+Set `RUN_VERSION_AUTO_INCREMENT=true` to replace the static version with `<prefix>-<number>`, incrementing only when a new run is created. The counter is persisted across tracker restarts. `RUN_VERSION_PREFIX` is used first, then `RUN_VERSION`, then `SERVER_NAME`, and finally `run` as fallbacks. For example, prefix `pandaserverperf` produces `pandaserverperf-1`, `pandaserverperf-2`, and so on.
+
+When `WRITE_HISTORY_FILES` is enabled, raw room history is retained under `OBJECTS_FOLDER/Runs/<run_id>/History/<base_tick>/<room>.json`. Each run also has a `run.json` manifest containing its ID, version, timestamps, shard, and observed tick range. The small state file in `OBJECTS_FOLDER/Runs/.state` lets a tracker restart continue the same run when the server tick has not reset.
+
+QuestDB history and tracker-performance rows receive `run_id`, `run_version`, and tick data only while run history is enabled. Grafana's **Performance Run Comparison** dashboard can select multiple runs and plots them against the numeric game tick rather than wall-clock time. The dashboard groups the same metrics as the MMO data dashboard into collapsible rows, and its **From tick** and **To tick** window follows the selected runs, defaulting to the lowest and highest tick recorded for them; type a value into either to zoom in. Existing rows collected before this option was enabled have no run ID and are not shown in that dashboard.
+
+To remove unwanted completed runs from the performance server, run the interactive cleanup tool from `ComposeProject`:
+
+```bash
+./delete-perf-runs.py
+```
+
+It lists runs from both QuestDB and `objects/pandaserverperf/Runs`; enter their list numbers or IDs. It refuses to remove the active run and asks for confirmation. IDs can also be supplied directly, with `--dry-run` available for checking a selection first:
+
+```bash
+./delete-perf-runs.py --dry-run 094009182026 092309182026
+./delete-perf-runs.py 094009182026 092309182026
+```
+
+QuestDB does not support row-level `DELETE`. The tool clears `run_id` and `run_version` in all four performance-server tables, which removes the selected runs from Grafana while retaining their rows as unlabelled historical data. It permanently deletes the matching raw run folders unless `--keep-files` is passed. HTTP credentials are read from `QUESTDB_HTTP_USER`/`QUESTDB_HTTP_PASSWORD`, the Compose admin variables, or `ComposeProject/.env`.
+
 ## History windows
 
 `TICKS_IN_FILE` must match the number of ticks in each history file produced by the server. It controls the history request step and sync boundary. `TICKS_IN_OBJECT` controls the number of ticks averaged into each room, user, and global row.

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Configuration;
 using System.IO;
@@ -191,7 +191,7 @@ namespace UserTracker.Tests.DBClients
             log.Spawned.Count = 1;
             log.Power.Count = 1;
 
-            var (count, counts, inflow, outflow) = QuestDBDtoHelper.GetCreepIntentsCounts(history);
+            var (count, counts, inflow, outflow, withdrawn, transferred) = QuestDBDtoHelper.GetCreepIntentsCounts(history);
 
             Assert.Equal(counts.Values.Sum(), count);
             Assert.Equal(2, counts["attack"]);
@@ -244,13 +244,14 @@ namespace UserTracker.Tests.DBClients
             log.Spawned.Count = 1;
             log.Power.Count = 1;
 
-            var (_, counts, inflow, outflow) = QuestDBDtoHelper.GetCreepIntentsCounts(history);
+            var (_, counts, inflow, outflow, withdrawn, transferred) = QuestDBDtoHelper.GetCreepIntentsCounts(history);
             var expectedKeys = new[]
             {
                 "attack", "attacked", "ranged_attack", "ranged_mass_attacked",
                 "ranged_heal", "heal", "healed", "harvest", "repair", "build",
                 "upgrade_controller", "move", "say", "reserve_controller",
-                "attack_controller", "produce", "transfer_energy",
+                "attack_controller", "produce", "transfer_energy", "withdraw",
+                "pickup", "drop",
                 "run_reaction", "reverse_reaction", "spawned", "power"
             };
 
@@ -380,7 +381,7 @@ namespace UserTracker.Tests.DBClients
             var (_, ownedParts) = QuestDBDtoHelper.GetCreepPartsCounts(dto);
             Assert.Equal(ownedParts, questDto.OwnedCreepPartsCounts);
 
-            var (intentCount, intentCounts, inflow, outflow) = QuestDBDtoHelper.GetCreepIntentsCounts(dto);
+            var (intentCount, intentCounts, inflow, outflow, withdrawn, transferred) = QuestDBDtoHelper.GetCreepIntentsCounts(dto);
             Assert.Equal(intentCount, questDto.CreepIntentCount);
             Assert.Equal(intentCounts, questDto.CreepIntentCounts);
 
@@ -390,6 +391,8 @@ namespace UserTracker.Tests.DBClients
             Assert.Equal(dto.Structures.Controller == null ? null : dto.Structures.Controller.Upgraded, questDto.ControllerPointsPerTick);
             Assert.Equal(0, inflow);
             Assert.Equal(16, outflow);
+            Assert.Equal(withdrawn, questDto.CreepEnergyWithdrawn);
+            Assert.Equal(transferred, questDto.CreepEnergyTransferred);
 
             var (storeTotal, storeTotals) = QuestDBDtoHelper.GetStoreCounts(dto);
             Assert.Equal(storeTotal, questDto.StoreTotal);
@@ -455,9 +458,11 @@ namespace UserTracker.Tests.DBClients
             Assert.Equal(ownedPartsCount, dto.OwnedCreepPartsCount);
             Assert.Equal(ownedParts, dto.OwnedCreepPartsCounts);
 
-            var (intentCount, intents, inflow, outflow) = QuestDBDtoHelper.GetCreepIntentsCounts(history);
+            var (intentCount, intents, inflow, outflow, withdrawn, transferred) = QuestDBDtoHelper.GetCreepIntentsCounts(history);
             Assert.Equal(intentCount, dto.CreepIntentCount);
             Assert.Equal(intents, dto.CreepIntentCounts);
+            Assert.Equal(withdrawn, dto.CreepEnergyWithdrawn);
+            Assert.Equal(transferred, dto.CreepEnergyTransferred);
 
             Assert.Equal(5, dto.ControllerLevel);
             Assert.Equal(100, dto.ControllerProgress);
@@ -565,6 +570,10 @@ namespace UserTracker.Tests.DBClients
             history.Creeps.OwnedCreeps.ActionLog.Harvest.Count = 0.01m;
             history.Creeps.OwnedCreeps.ActionLog.Harvest.Inflow = 0.02m;
             history.Creeps.OwnedCreeps.ActionLog.Repair.Outflow = 0.04m;
+            history.Creeps.OwnedCreeps.ActionLog.Withdraw.Inflow = 0.05m;
+            history.Creeps.OwnedCreeps.ActionLog.TransferEnergy.Outflow = 0.06m;
+            history.Creeps.OwnedCreeps.ActionLog.Pickup.Inflow = 0.07m;
+            history.Creeps.OwnedCreeps.ActionLog.Drop.Outflow = 0.08m;
 
             var dto = QuestDBClientState.GetQuestDBDto(history);
             var fields = CaptureUploadedPoints(() => QuestDBClientWriter.UploadRoomHistoryData(
@@ -576,8 +585,13 @@ namespace UserTracker.Tests.DBClients
             Assert.Equal(0.01, fields["ownedcreepcount"]);
             Assert.Equal(0.03, fields["ownedcreeppartscounts_work"]);
             Assert.Equal(0.01, fields["creepintentcounts_harvest"]);
+            // Withdraw/pickup and transfer/drop are hauler logistics (hauling and drop mining),
+            // not real income/spend - excluded here and reported on their own fields instead.
+            // Inflow is harvest only; outflow is repair (build/upgradeController are 0 here).
             Assert.Equal(0.02, fields["creepenergyinflow"]);
             Assert.Equal(0.04, fields["creepenergyoutflow"]);
+            Assert.Equal(0.12, fields["creepenergywithdrawn"]);
+            Assert.Equal(0.14, fields["creepenergytransferred"]);
         }
 
         [Theory]
@@ -709,6 +723,57 @@ namespace UserTracker.Tests.DBClients
             }
 
             return roomHistoryDto;
+        }
+
+        [Fact]
+        public void WriteScreepsRoomHistory_DropsRoomsOwnedByAHiddenUser()
+        {
+            // The room-level guard reads the user cache, which is still filling during the first
+            // window of a run - so rows arrived here unowned and were written with a name. Three
+            // Screeps-owned rows landed per run that way, in a table meant to hide them.
+            EnsureConfigInitialized();
+            ConfigSettingsState.HiddenUsernames = new HashSet<string>(new[] { "Screeps", "Invader" }, StringComparer.OrdinalIgnoreCase);
+            GameState.Users["npc-3"] = new ScreepsUser { Id = "npc-3", Username = "Screeps" };
+
+            var history = new ScreepsRoomHistoryDto();
+            history.UserId = "npc-3";
+
+            var points = CaptureUploadedPoints(() =>
+                QuestDBClientState.WriteScreepsRoomHistory("shard", "W1N1", 10, 20, history).GetAwaiter().GetResult());
+
+            Assert.Empty(points);
+        }
+
+        [Fact]
+        public void WriteScreepsRoomHistory_KeepsRoomsOwnedByEveryoneElse()
+        {
+            EnsureConfigInitialized();
+            ConfigSettingsState.HiddenUsernames = new HashSet<string>(new[] { "Screeps", "Invader" }, StringComparer.OrdinalIgnoreCase);
+            GameState.Users["player-1"] = new ScreepsUser { Id = "player-1", Username = "W7N3" };
+
+            var history = new ScreepsRoomHistoryDto();
+            history.UserId = "player-1";
+
+            var points = CaptureUploadedPoints(() =>
+                QuestDBClientState.WriteScreepsRoomHistory("shard", "W7N3", 10, 20, history).GetAwaiter().GetResult());
+
+            Assert.NotEmpty(points);
+            Assert.All(points, p => Assert.Equal("W7N3", p.Username));
+        }
+
+        [Fact]
+        public void WriteScreepsUserHistory_DropsHiddenUsers()
+        {
+            EnsureConfigInitialized();
+            ConfigSettingsState.HiddenUsernames = new HashSet<string>(new[] { "Screeps", "Invader" }, StringComparer.OrdinalIgnoreCase);
+
+            var hidden = CaptureUploadedPoints(() =>
+                QuestDBClientState.WriteScreepsUserHistory("shard", "Invader", 10, 20, new ScreepsRoomHistoryDto()));
+            var visible = CaptureUploadedPoints(() =>
+                QuestDBClientState.WriteScreepsUserHistory("shard", "W7N3", 10, 20, new ScreepsRoomHistoryDto()));
+
+            Assert.Empty(hidden);
+            Assert.NotEmpty(visible);
         }
 
         private static void EnsureConfigInitialized()

@@ -32,7 +32,7 @@ public class FileWriterManagerTests
         FileWriterManager.GenerateHistoryFile(roomData);
         Assert.Single(historyCache);
         var key = historyCache.Keys.Single();
-        Assert.Equal("123/E1S1", key);
+        Assert.Equal(Path.Combine("History", "123", "E1S1"), key);
 
         FileWriterManager.GenerateHistoryFile(roomData);
         Assert.Single(historyCache);
@@ -46,5 +46,34 @@ public class FileWriterManagerTests
         }
         historyCache.Clear();
         ConfigSettingsState.ObjectsFolder = string.Empty;
+    }
+
+    [Fact]
+    public void GenerateHistoryFile_UsesRunScopedPathWhenRunHistoryIsEnabled()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "UserTrackerTests", Guid.NewGuid().ToString());
+        Directory.CreateDirectory(tempRoot);
+        var previousRoot = ConfigSettingsState.ObjectsFolder;
+        var previousRunHistory = ConfigSettingsState.RunHistoryEnabled;
+        ConfigSettingsState.ObjectsFolder = tempRoot;
+        ConfigSettingsState.RunHistoryEnabled = true;
+
+        var historyCache = (ConcurrentDictionary<string, JObject>)typeof(FileWriterManager)
+            .GetField("HistoryCache", BindingFlags.NonPublic | BindingFlags.Static)!
+            .GetValue(null)!;
+        historyCache.Clear();
+
+        FileWriterManager.GenerateHistoryFile(new JObject
+        {
+            ["room"] = "E1S1",
+            ["base"] = 123
+        }, "run-test");
+
+        Assert.Equal(Path.Combine("Runs", "run-test", "History", "123", "E1S1"), historyCache.Keys.Single());
+
+        historyCache.Clear();
+        ConfigSettingsState.ObjectsFolder = previousRoot;
+        ConfigSettingsState.RunHistoryEnabled = previousRunHistory;
+        Directory.Delete(tempRoot, true);
     }
 }
