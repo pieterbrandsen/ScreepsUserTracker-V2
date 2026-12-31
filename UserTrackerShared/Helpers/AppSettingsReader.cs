@@ -11,14 +11,20 @@ internal sealed class AppSettingsReader
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
     }
 
+    /// <summary>
+    /// TRACKER_&lt;key&gt; in the environment goes before the config file, so one image can follow any server
+    /// (the server creator starts one tracker for each server it makes).
+    /// </summary>
+    private string? Read(string key) => Environment.GetEnvironmentVariable("TRACKER_" + key) ?? _settings[key];
+
     public string GetString(string key, string defaultValue = "")
     {
-        return _settings[key] ?? defaultValue;
+        return Read(key) ?? defaultValue;
     }
 
     public string GetRequiredString(string key)
     {
-        var value = _settings[key];
+        var value = Read(key);
         if (string.IsNullOrWhiteSpace(value))
         {
             throw new ArgumentException($"Missing appSetting '{key}'.");
@@ -34,13 +40,13 @@ internal sealed class AppSettingsReader
     /// </summary>
     public int GetInt(string key, int defaultValue)
     {
-        var value = _settings[key];
+        var value = Read(key);
         return int.TryParse(value, out var result) && result > 0 ? result : defaultValue;
     }
 
     public int GetRequiredInt(string key)
     {
-        var value = _settings[key];
+        var value = Read(key);
         if (string.IsNullOrWhiteSpace(value))
         {
             throw new ArgumentException($"Missing appSetting '{key}'.");
@@ -56,12 +62,12 @@ internal sealed class AppSettingsReader
 
     public bool GetBool(string key, bool defaultValue = false)
     {
-        return _settings[key] == null ? defaultValue : GetRequiredBool(key);
+        return Read(key) == null ? defaultValue : GetRequiredBool(key);
     }
 
     public bool GetRequiredBool(string key)
     {
-        var value = _settings[key];
+        var value = Read(key);
         if (string.IsNullOrWhiteSpace(value))
         {
             throw new ArgumentException($"Missing appSetting '{key}'.");

@@ -30,11 +30,11 @@ namespace UserTrackerShared.Models.ScreepsAPI
         [JsonProperty("username")]
         public required string Username { get; set; }
         [JsonProperty("gcl")]
-        public int Gcl { get; set; }
+        public double Gcl { get; set; }
         [JsonProperty("gclLevel")]
         public int GclLevel { get; set; }
         [JsonProperty("power")]
-        public int Power { get; set; }
+        public double Power { get; set; }
         [JsonProperty("powerLevel")]
         public int PowerLevel { get; set; }
         [JsonProperty("rank")]
@@ -48,13 +48,13 @@ namespace UserTrackerShared.Models.ScreepsAPI
         [JsonProperty("rcl")]
         public required AdminUtilsRcl Rcl { get; set; }
         [JsonProperty("cpu")]
-        public int Cpu { get; set; }
+        public double Cpu { get; set; }
         [JsonProperty("cpuAvailable")]
-        public int CpuAvailable { get; set; }
+        public double CpuAvailable { get; set; }
         [JsonProperty("lastUsedCpu")]
-        public int LastUsedCpu { get; set; }
+        public double LastUsedCpu { get; set; }
         [JsonProperty("lastUsedDirtyTime")]
-        public int LastUsedDirtyTime { get; set; }
+        public double LastUsedDirtyTime { get; set; }
     }
 
     public class AdminUtilsStages
@@ -92,11 +92,11 @@ namespace UserTrackerShared.Models.ScreepsAPI
         [JsonProperty("avg")]
         public double Average { get; set; }
         [JsonProperty("min")]
-        public int Minimum { get; set; }
+        public double Minimum { get; set; }
         [JsonProperty("max")]
-        public int Maximum { get; set; }
+        public double Maximum { get; set; }
         [JsonProperty("maxDeviation")]
-        public int MaxDeviation { get; set; }
+        public double MaxDeviation { get; set; }
         [JsonProperty("stages")]
         public AdminUtilsStages Stages { get; set; } = null!;
     }
@@ -144,9 +144,9 @@ namespace UserTrackerShared.Models.ScreepsAPI
             GameTime = response.GameTime;
             Ticks = response.Ticks;
             Users = new Dictionary<string, AdminUtilsUser>();
-            foreach (var user in response.Users)
+            foreach (var user in response.Users.Where(user => !string.IsNullOrEmpty(user.Username)))
             {
-                Users.Add(user.Username, user);
+                Users[user.Username] = user;
             }
         }
         [JsonProperty("activeUsers")]

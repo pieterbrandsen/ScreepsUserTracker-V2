@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Specialized;
 using UserTrackerShared.Helpers;
 using Xunit;
@@ -6,6 +7,29 @@ namespace UserTracker.Tests.Helpers;
 
 public class AppSettingsReaderTests
 {
+    [Fact]
+    public void A_setting_in_the_environment_goes_before_the_file()
+    {
+        Environment.SetEnvironmentVariable("TRACKER_only_this_test", "outside");
+        try
+        {
+            var reader = new AppSettingsReader(new NameValueCollection { ["only_this_test"] = "file", ["another"] = "file" });
+            Assert.Equal("outside", reader.GetRequiredString("only_this_test"));
+            Assert.Equal("file", reader.GetString("another"));
+        }
+        finally { Environment.SetEnvironmentVariable("TRACKER_only_this_test", null); }
+    }
+
+    [Fact]
+    public void Admin_utils_answers_with_parts_of_a_millisecond_are_read_and_nameless_accounts_left_out()
+    {
+        var stats = Newtonsoft.Json.JsonConvert.DeserializeObject<UserTrackerShared.Models.ScreepsAPI.AdminUtilsResponse>(
+            """{"objects":{"all":1,"creeps":1},"ticks":{"avg":50.05,"min":49.5,"max":55.1,"maxDeviation":5.4},"users":[{"id":"1","username":"Marvin","rcl":{},"cpu":30,"lastUsedCpu":16.25},{"id":"2","username":"","rcl":{}}]}""")!;
+        var dto = new UserTrackerShared.Models.ScreepsAPI.AdminUtilsDto(stats);
+        Assert.Equal(16.25, Assert.Single(dto.Users).Value.LastUsedCpu);
+        Assert.Equal(49.5, dto.Ticks.Minimum);
+    }
+
     [Fact]
     public void Constructor_ThrowsForNullSettings()
     {

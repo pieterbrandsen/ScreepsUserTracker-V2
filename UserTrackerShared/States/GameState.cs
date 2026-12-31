@@ -25,11 +25,7 @@ namespace UserTrackerShared.States
 
                 Shards.Add(new ShardStateManager(ConfigSettingsState.ScreepsShardName));
 
-                // _ = OnUpdateAdminUtilsDataTimerAsync();
-                // var onSetAdminUtilsDataTimer = new Timer(60 * 1000);
-                // onSetAdminUtilsDataTimer.AutoReset = true;
-                // onSetAdminUtilsDataTimer.Enabled = true;
-                // onSetAdminUtilsDataTimer.Elapsed += (s, e) => _ = OnUpdateAdminUtilsDataTimerAsync();
+                if (ConfigSettingsState.AdminUtilsStats) _ = FollowAdminUtilsAsync();
             }
             else if (!string.IsNullOrEmpty(ConfigSettingsState.ScreepsShardName))
             {
@@ -545,14 +541,21 @@ namespace UserTrackerShared.States
 
             _leaderboardLogger.Information("Completed updating users leaderboard data");
         }
-        private static async Task OnUpdateAdminUtilsDataTimerAsync()
+        private static async Task FollowAdminUtilsAsync()
         {
-            _leaderboardLogger.Information("Updating admin utils data");
-            var adminUtilsResponse = await ScreepsAPI.GetAdminUtilsStats();
-            if (adminUtilsResponse != null)
+            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+            do
             {
-                DBClient.WriteAdminUtilsData(adminUtilsResponse);
-            }
+                try
+                {
+                    var stats = await ScreepsAPI.GetAdminUtilsStats();
+                    if (stats != null) DBClient.WriteAdminUtilsData(stats);
+                }
+                catch (Exception ex)
+                {
+                    _leaderboardLogger.Warning(ex, "No admin utils data this minute");
+                }
+            } while (await timer.WaitForNextTickAsync());
         }
     }
 }

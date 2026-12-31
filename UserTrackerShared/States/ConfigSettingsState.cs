@@ -101,6 +101,8 @@ namespace UserTrackerShared.States
         /// 816 MB. 0 keeps everything.
         /// </summary>
         public static int RunHistoryKeep { get; set; }
+        /// <summary>Tick speed and CPU of every player, from screepsmod-admin-utils, once a minute.</summary>
+        public static bool AdminUtilsStats { get; set; }
         public static bool GetAllUsers { get; set; }
         public static bool StartsShards { get; set; }
         public static string LogsFolder { get; set; } = string.Empty;
@@ -182,6 +184,7 @@ namespace UserTrackerShared.States
             TicksInObject = reader.GetRequiredInt("TICKS_IN_OBJECT");
             ValidateTickWindows();
             GetAllUsers = reader.GetRequiredBool("GET_ALL_USERS");
+            AdminUtilsStats = reader.GetBool("ADMIN_UTILS_STATS", false);
             StartsShards = reader.GetRequiredBool("START_SHARDS");
             LogsFolder = reader.GetRequiredString("LOGS_FOLDER");
             ObjectsFolder = reader.GetRequiredString("OBJECTS_FOLDER");
