@@ -191,6 +191,29 @@ public class ShardStateManagerTests : IDisposable
         Assert.Equal([300], cursors);
     }
 
+    [Fact]
+    public async Task Sync_StampsRowsWithTheTimeTheirTickRan_WhenTheServersClockIsItsOwn()
+    {
+        ConfigSettingsState.StampWithOwnClock = true;
+        try
+        {
+            var shard = CreateShard(100, 100);
+            var stamps = new List<long>();
+            shard.RoomHistoryWriter = (_, _, _, timestamp, _, _) => { stamps.Add(timestamp); return Task.CompletedTask; };
+            shard.UserHistoryWriter = (_, _, _, timestamp, _, _) => stamps.Add(timestamp);
+            shard.GlobalHistoryWriter = (_, _, timestamp, _, _) => stamps.Add(timestamp);
+            var before = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            shard.ObserveServerTime(600);
+            await shard.StartSync();
+            Assert.Equal(4, stamps.Count);
+            Assert.All(stamps, stamp => Assert.InRange(stamp, before, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        }
+        finally
+        {
+            ConfigSettingsState.StampWithOwnClock = false;
+        }
+    }
+
     [Theory]
     [InlineData(20, 659, 140)]
     [InlineData(25, 699, 175)]

@@ -159,8 +159,17 @@ namespace UserTrackerShared.Managers
             }
         }
 
+        private readonly ObservedTickTimes _tickTimes = new();
+
+        /// <summary>The time to store a window under: the one worked out from the files, or when its last tick really ran.</summary>
+        private long StampOf(long windowStart, long fromFiles) =>
+            ConfigSettingsState.StampWithOwnClock
+                ? _tickTimes.At(windowStart + ConfigSettingsState.TicksInObject) ?? fromFiles
+                : fromFiles;
+
         internal bool ObserveServerTime(long observedTime)
         {
+            _tickTimes.Observe(observedTime, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             var clockMovedBackwards = Time > 0 && observedTime < Time;
             var observation = RunHistoryManager.ObserveTick(Name, observedTime);
             var resetDetected = clockMovedBackwards || observation.DetectedReset;
@@ -386,7 +395,7 @@ namespace UserTrackerShared.Managers
                                 if (UserVisibility.IsHidden(owner)) continue;
                                 var roomStamp = SubFileTimestamps.ForWindow(roomData.TimeStamp, PreviousFor("room:" + kvp.Key), windowIndex, windowCount);
                                 thisFileTimestamps["room:" + kvp.Key] = roomData.TimeStamp;
-                                await RoomHistoryWriter(Name, kvp.Key, windowStart, roomStamp, roomData, run.RunId);
+                                await RoomHistoryWriter(Name, kvp.Key, windowStart, StampOf(windowStart, roomStamp), roomData, run.RunId);
 
                                 if (!string.IsNullOrEmpty(roomData.UserId) && GameState.Users.TryGetValue(roomData.UserId, out ScreepsUser? user))
                                 {
@@ -411,7 +420,7 @@ namespace UserTrackerShared.Managers
                             {
                                 var userStamp = SubFileTimestamps.ForWindow(userKvp.Value.TimeStamp, PreviousFor("user:" + userKvp.Key), windowIndex, windowCount);
                                 thisFileTimestamps["user:" + userKvp.Key] = userKvp.Value.TimeStamp;
-                                UserHistoryWriter(Name, userKvp.Key, windowStart, userStamp, userKvp.Value, run.RunId);
+                                UserHistoryWriter(Name, userKvp.Key, windowStart, StampOf(windowStart, userStamp), userKvp.Value, run.RunId);
                                 globalData.Combine(userKvp.Value);
                             }
                             catch (Exception ex)
@@ -424,7 +433,7 @@ namespace UserTrackerShared.Managers
                         {
                             var globalStamp = SubFileTimestamps.ForWindow(globalData.TimeStamp, PreviousFor("global"), windowIndex, windowCount);
                             thisFileTimestamps["global"] = globalData.TimeStamp;
-                            GlobalHistoryWriter(Name, windowStart, globalStamp, globalData, run.RunId);
+                            GlobalHistoryWriter(Name, windowStart, StampOf(windowStart, globalStamp), globalData, run.RunId);
                         }
                     }
                     // Remembered after the file rather than during it: the windows inside a file must

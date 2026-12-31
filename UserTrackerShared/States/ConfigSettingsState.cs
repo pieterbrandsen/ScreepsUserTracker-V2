@@ -103,6 +103,9 @@ namespace UserTrackerShared.States
         public static int RunHistoryKeep { get; set; }
         /// <summary>Tick speed and CPU of every player, from screepsmod-admin-utils, once a minute.</summary>
         public static bool AdminUtilsStats { get; set; }
+
+        /// <summary>Stamp rows with the time a tick really ran, for a server whose history carries a clock of its own.</summary>
+        public static bool StampWithOwnClock { get; set; }
         public static bool GetAllUsers { get; set; }
         public static bool StartsShards { get; set; }
         public static string LogsFolder { get; set; } = string.Empty;
@@ -185,6 +188,7 @@ namespace UserTrackerShared.States
             ValidateTickWindows();
             GetAllUsers = reader.GetRequiredBool("GET_ALL_USERS");
             AdminUtilsStats = reader.GetBool("ADMIN_UTILS_STATS", false);
+            StampWithOwnClock = reader.GetBool("STAMP_WITH_OWN_CLOCK", false);
             StartsShards = reader.GetRequiredBool("START_SHARDS");
             LogsFolder = reader.GetRequiredString("LOGS_FOLDER");
             ObjectsFolder = reader.GetRequiredString("OBJECTS_FOLDER");
