@@ -20,8 +20,12 @@ namespace UserTrackerShared.States
             bool isPrivateServer = ConfigSettingsState.ScreepsIsPrivateServer;
             if (isPrivateServer)
             {
-                var signinResponse = await ScreepsAPI.SignIn(ConfigSettingsState.ScreepsUsername, ConfigSettingsState.ScreepsPassword) ?? throw new Exception("Failed to sign in");
-                ConfigSettingsState.ScreepsToken = signinResponse.Token;
+                // A sign-in ends after a minute without use on the official server; a key made for the tracker does not.
+                if (string.IsNullOrEmpty(ConfigSettingsState.ScreepsToken))
+                {
+                    var signinResponse = await ScreepsAPI.SignIn(ConfigSettingsState.ScreepsUsername, ConfigSettingsState.ScreepsPassword) ?? throw new Exception("Failed to sign in");
+                    ConfigSettingsState.ScreepsToken = signinResponse.Token;
+                }
 
                 Shards.Add(new ShardStateManager(ConfigSettingsState.ScreepsShardName));
 
